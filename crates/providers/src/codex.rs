@@ -4,6 +4,7 @@ use lq_core::provider::Provider;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
+use url::{Host, Url};
 
 const DEFAULT_BASE: &str = "https://chatgpt.com/backend-api";
 
@@ -16,28 +17,45 @@ fn codex_home() -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default()).join(".codex")
 }
 
-/// Lê `chatgpt_base_url` do config.toml (linha simples `chave = "valor"`).
-/// HTTPS, ou http apenas para a própria máquina; sem credenciais embutidas na URL.
-fn safe_base(u: &str) -> bool {
-    let rest = if let Some(r) = u.strip_prefix("https://") { r }
-        else if let Some(r) = u.strip_prefix("http://") {
-            let host = r.split(['/', ':']).next().unwrap_or("");
-            if host != "localhost" && host != "127.0.0.1" { return false; }
-            r
-        } else { return false };
-    let authority = rest.split('/').next().unwrap_or("");
-    !authority.is_empty() && !authority.contains('@') && !u.contains(char::is_whitespace)
+/// O token vai nesse endereço: HTTPS para qualquer host, ou http só para a própria máquina (localhost ou IP de
+/// loopback); sem usuário, senha, query nem fragmento. Devolve a URL normalizada pelo mesmo parser do ureq, para o
+/// endereço requisitado ser exatamente o validado.
+fn safe_base(u: &str) -> Option<String> {
+    // O parser descartaria ou reinterpretaria estes caracteres (e aceita `https:host`): recusa antes.
+    if u.contains(|c: char| c == '\\' || c.is_whitespace() || c.is_control()) { return None; }
+    let (scheme, rest) = u.split_once("://")?;
+    let url = Url::parse(u).ok()?;
+    if !scheme.eq_ignore_ascii_case(url.scheme()) || rest.starts_with('/') { return None; }
+    if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some() { return None; }
+    let ok = match (url.scheme(), url.host()?) {
+        ("https", _) => true,
+        ("http", Host::Domain(d)) => d == "localhost",
+        ("http", Host::Ipv4(ip)) => ip.is_loopback(),
+        ("http", Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    };
+    ok.then(|| url.as_str().trim_end_matches('/').to_string())
 }
 
+/// Lê `chatgpt_base_url` do config.toml (linha simples `chave = "valor"`, com ou sem comentário no fim).
 fn base_url(config_toml: &str) -> String {
     for line in config_toml.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("chatgpt_base_url") {
             if let Some(v) = rest.trim_start().strip_prefix('=') {
-                let v = v.trim().trim_matches(|c| c == '"' || c == '\'').trim_end_matches('/');
-                // O token vai nesse endereço: só HTTPS (ou http local, para testes). Qualquer outra coisa é ignorada.
-                if safe_base(v) {
-                    return v.to_string();
+                let v = v.trim();
+                // Entre aspas, o valor termina na aspa que fecha; depois dela só cabe um comentário.
+                let quote = ["\"\"\"", "'''", "\"", "'"].into_iter().find(|q| v.starts_with(q));
+                let v = match quote {
+                    Some(q) => match v[q.len()..].split_once(q) {
+                        Some((s, after)) if matches!(after.trim_start().chars().next(), None | Some('#')) => s,
+                        _ => continue,
+                    },
+                    None => v,
+                };
+                // Qualquer endereço não aceito é ignorado.
+                if let Some(base) = safe_base(v) {
+                    return base;
                 }
             }
         }
@@ -127,22 +145,81 @@ fn fetch_uncached() -> Result<Usage, String> {
         let auth = std::fs::read_to_string(home.join("auth.json")).map_err(|_| "Codex não logado (auth.json ausente)".to_string())?;
         let (token, account) = parse_auth(&auth)?;
         let base = base_url(&std::fs::read_to_string(home.join("config.toml")).unwrap_or_default());
-        let mut req = ureq::get(&format!("{base}/wham/usage"))
-            .timeout(Duration::from_secs(10))
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("User-Agent", "line-quota");
-        if let Some(a) = account { req = req.set("ChatGPT-Account-Id", &a); }
-        let body = req.call().map_err(|e| match e {
-            ureq::Error::Status(c, _) => format!("HTTP {c}"),
-            ureq::Error::Transport(_) => "sem conexão".to_string(),
-        })?.into_string().map_err(|e| e.to_string())?;
+        let body = request(&base, &token, account.as_deref())?;
         parse_usage(&body)
     }
 }
 
+/// GET do uso. Sem seguir redirecionamentos: o ureq repassaria o ChatGPT-Account-Id até para outro host.
+fn request(base: &str, token: &str, account: Option<&str>) -> Result<String, String> {
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build();
+    let mut req = agent.get(&format!("{base}/wham/usage"))
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("User-Agent", "line-quota");
+    if let Some(a) = account { req = req.set("ChatGPT-Account-Id", a); }
+    let resp = req.call().map_err(|e| match e {
+        ureq::Error::Status(c, _) => format!("HTTP {c}"),
+        ureq::Error::Transport(_) => "sem conexão".to_string(),
+    })?;
+    // Com redirects(0), o ureq devolve o 3xx como Ok.
+    if resp.status() >= 300 { return Err(format!("HTTP {}", resp.status())); }
+    resp.into_string().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::net::TcpListener;
+
+    /// Servidor local de uma resposta só: devolve o endereço e, ao final, o pedido recebido.
+    pub(crate) fn serve(status: &str, headers: &str, body: &str) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let resp = format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let t = std::thread::spawn(move || {
+            let mut s = l.accept().unwrap().0;
+            let (mut r, mut got) = (BufReader::new(s.try_clone().unwrap()), String::new());
+            while r.read_line(&mut got).unwrap() > 2 {}
+            s.write_all(resp.as_bytes()).unwrap();
+            got
+        });
+        (base, t)
+    }
+
+    /// Destino de um redirecionamento, que não pode receber conexão nenhuma.
+    pub(crate) fn untouched() -> (TcpListener, String) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let url = format!("http://{}/outro", l.local_addr().unwrap());
+        (l, url)
+    }
+
+    #[test]
+    fn usage_request_does_not_follow_redirects() {
+        for status in ["301 Moved Permanently", "302 Found", "303 See Other", "307 Temporary Redirect", "308 Permanent Redirect"] {
+            let (target, url) = untouched();
+            let (base, t) = serve(status, &format!("Location: {url}\r\n"), "");
+            assert_eq!(request(&base, "token-falso", Some("conta-falsa")), Err(format!("HTTP {}", &status[..3])));
+            assert!(t.join().unwrap().starts_with("GET /wham/usage "));
+            assert!(target.accept().is_err(), "seguiu o redirecionamento ({status})");
+        }
+    }
+
+    #[test]
+    fn usage_request_goes_to_the_validated_address() {
+        let (base, t) = serve("200 OK", "", "corpo");
+        let local = format!("{base}/api");
+        let base = base_url(&format!("chatgpt_base_url = \"{local}/\" # proxy local\n"));
+        assert_eq!(base, local); // antes do pedido: se a leitura falhar, o teste não sai da máquina
+        assert_eq!(request(&base, "token-falso", Some("conta-falsa")).as_deref(), Ok("corpo"));
+        let got = t.join().unwrap().to_ascii_lowercase();
+        assert!(got.starts_with("get /api/wham/usage "), "{got}");
+        assert!(got.contains("authorization: bearer token-falso") && got.contains("chatgpt-account-id: conta-falsa"));
+        let (base, t) = serve("401 Unauthorized", "", "");
+        assert_eq!(request(&base, "token-falso", None), Err("HTTP 401".to_string()));
+        t.join().unwrap();
+    }
 
     #[test]
     fn parses_both_windows() {
@@ -189,6 +266,51 @@ mod tests {
             assert_eq!(base_url(&format!("chatgpt_base_url = \"{bad}\"\n")), DEFAULT_BASE, "{bad}");
         }
         assert_eq!(base_url("model=\"a\""), DEFAULT_BASE);
+    }
+
+    #[test]
+    fn base_url_with_inline_comment() {
+        for line in ["chatgpt_base_url = \"https://x.example/y\" # proxy", "chatgpt_base_url='https://x.example/y/'# proxy \"x\"",
+            "chatgpt_base_url = \"\"\"https://x.example/y\"\"\"", "chatgpt_base_url = '''https://x.example/y''' # proxy"] {
+            assert_eq!(base_url(line), "https://x.example/y", "{line}");
+        }
+        // lixo depois das aspas, aspas sem fechar e `#` dentro do valor (fragmento) continuam recusados
+        for bad in ["\"https://x.example\" lixo", "\"https://x.example", "\"https://x.example/#a\""] {
+            assert_eq!(base_url(&format!("chatgpt_base_url = {bad}")), DEFAULT_BASE, "{bad}");
+        }
+    }
+
+    #[test]
+    fn safe_base_accepts_https_and_local_http() {
+        for (u, normal) in [
+            ("https://x.example", "https://x.example"), ("HTTPS://X.Example/Api/", "https://x.example/Api"),
+            ("https://0.0.0.0:8443/a", "https://0.0.0.0:8443/a"), ("https://[2001:db8::1]/a", "https://[2001:db8::1]/a"),
+            ("http://localhost/a", "http://localhost/a"), ("HTTP://LOCALHOST:8080", "http://localhost:8080"),
+            ("http://127.0.0.1:1234/a", "http://127.0.0.1:1234/a"), ("http://127.0.0.2", "http://127.0.0.2"),
+            ("http://[::1]/api", "http://[::1]/api"), ("http://[0:0:0:0:0:0:0:1]:80", "http://[::1]"),
+            // formas alternativas do IP: o que se requisita é a forma normalizada
+            ("http://127.1/a", "http://127.0.0.1/a"),
+        ] {
+            assert_eq!(safe_base(u).as_deref(), Some(normal), "{u}");
+        }
+    }
+
+    #[test]
+    fn safe_base_rejects_everything_else() {
+        for u in [
+            "", "x.example", "ftp://x.example", "file:///c:/x", "https://", "https:///x.example", "https:x.example", "https:/x.example",
+            "https:x://x.example", "https://x.example:99999", "https://x.example:abc",
+            "http://evil.example", "http://localhost.evil.example", "http://localhost.", "http://127.0.0.1.evil.example",
+            "http://0.0.0.0", "http://192.168.0.1", "http://[::2]", "http://[::ffff:127.0.0.1]",
+            "https://user@evil.example", "https://:senha@evil.example", "https://user:senha@evil.example",
+            "http://localhost@evil.example", "http://localhost:1@evil.example", "http://user@localhost",
+            "https://x.example/?a=1", "https://x.example?", "https://x.example/#a", "https://x.example#",
+            "https://\\/user:senha@evil.example", "https:\\\\evil.example", "http://localhost\\@evil.example", "https://x.example\\a",
+            "https://x.example/a b", " https://x.example", "https://x.exam\tple", "https://x.example\n", "https://x.example/\u{0}",
+            "https://x.example/\u{7f}", "https://x.example/\u{a0}",
+        ] {
+            assert_eq!(safe_base(u), None, "{u:?}");
+        }
     }
 
     #[test]

@@ -10,6 +10,8 @@ lq-core = { path = "../core" }
 lq-activity = { path = "../activity" }
 serde_json.workspace = true
 ureq.workspace = true
+# O mesmo parser de URL do ureq: valida exatamente o endereço que será requisitado.
+url = "2"
 # `bundled`: SQLite compilado junto, com versão fixa e sem DLL ou biblioteca externa no build.
 rusqlite = { version = "0.32", features = ["bundled"] }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

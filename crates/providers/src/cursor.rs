@@ -34,19 +34,21 @@ pub fn parse_usage_summary(json: &str) -> Result<Usage, String> {
     Ok(Usage { provider: ProviderId::Cursor, meters: vec![Meter { kind: MeterKind::Monthly, used_pct: pct.clamp(0.0, 100.0) as f32, resets_at, estimated: false }] })
 }
 
-fn request(cookie: &str) -> Result<String, String> {
+fn request(url: &str, cookie: &str) -> Result<String, String> {
+    const EXPIRED: &str = "Cursor: cookie expirado — cole o cookie de novo";
     let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build(); // o cookie só vai a este endereço
-    agent.get(USAGE_URL)
+    let resp = agent.get(url)
         .set("Cookie", &format!("WorkosCursorSessionToken={cookie}"))
         .set("Accept", "application/json").set("User-Agent", "line-quota")
         .call()
         .map_err(|e| match e {
-            ureq::Error::Status(401 | 403, _) => "Cursor: cookie expirado — cole o cookie de novo".to_string(),
-            ureq::Error::Status(c, _) if (300..400).contains(&c) => "Cursor: cookie expirado — cole o cookie de novo".to_string(),
+            ureq::Error::Status(401 | 403, _) => EXPIRED.to_string(),
             ureq::Error::Status(c, _) => format!("Cursor: HTTP {c}"),
             ureq::Error::Transport(_) => "Cursor: sem conexão".to_string(),
-        })?
-        .into_string().map_err(|_| "Cursor: resposta ilegível".to_string())
+        })?;
+    // Com redirects(0), o ureq devolve o 3xx como Ok: o painel redireciona ao login quando o cookie não vale mais.
+    if (300..400).contains(&resp.status()) { return Err(EXPIRED.to_string()); }
+    resp.into_string().map_err(|_| "Cursor: resposta ilegível".to_string())
 }
 
 impl Provider for Cursor {
@@ -56,7 +58,7 @@ impl Provider for Cursor {
     fn fetch(&self) -> Result<Usage, String> {
         match crate::cursor_auth::load() {
             None => Ok(Usage { provider: ProviderId::Cursor, meters: Vec::new() }),
-            Some(cookie) => parse_usage_summary(&request(&cookie)?),
+            Some(cookie) => parse_usage_summary(&request(USAGE_URL, &cookie)?),
         }
     }
 
@@ -87,7 +89,7 @@ pub fn diagnose() -> String {
         }
     }
     let Some(cookie) = crate::cursor_auth::load() else { return "Nenhum cookie do Cursor salvo (Configurações → Provedores → Colar cookie).".into() };
-    match request(&cookie) {
+    match request(USAGE_URL, &cookie) {
         Err(e) => e,
         Ok(body) => {
             let mut lines = Vec::new();
@@ -110,6 +112,25 @@ mod tests {
         let c = Cursor::new(std::env::temp_dir().join("lq-cursor-test-empty"));
         assert_eq!(c.activity(), AgentState::Idle);
         assert!(!c.local_only()); // a consulta usa a rede
+    }
+
+    #[test]
+    fn redirect_or_refusal_means_expired_cookie() {
+        use crate::codex::tests::{serve, untouched};
+        for status in ["301 Moved Permanently", "302 Found", "303 See Other", "307 Temporary Redirect", "308 Permanent Redirect", "401 Unauthorized", "403 Forbidden"] {
+            let (target, url) = untouched();
+            let (base, t) = serve(status, &format!("Location: {url}\r\n"), "");
+            let e = request(&base, "cookie-falso").unwrap_err();
+            assert!(e.contains("cookie expirado"), "{status}: {e}");
+            assert!(t.join().unwrap().contains("WorkosCursorSessionToken=cookie-falso"));
+            assert!(target.accept().is_err(), "seguiu o redirecionamento ({status})");
+        }
+        let (base, t) = serve("500 Internal Server Error", "", "");
+        assert_eq!(request(&base, "cookie-falso"), Err("Cursor: HTTP 500".to_string()));
+        t.join().unwrap();
+        let (base, t) = serve("200 OK", "", "{}");
+        assert_eq!(request(&base, "cookie-falso").as_deref(), Ok("{}"));
+        t.join().unwrap();
     }
 
     #[test]

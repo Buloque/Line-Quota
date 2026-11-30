@@ -126,7 +126,7 @@ Correção (P): criar o arquivo só em `NotFound`; não gravar por cima de arqui
 
 0. **Decisões:** tabela da seção 2, cadência remota do #26, teste ao vivo do #7.
 1. **Base — feita no branch `base-onda-1` em 30/11:** #24, config apagada, #22, comentários do #21, #14, #25 e #23. Clippy sem avisos e 128 testes passam. Falta: comprovar o CI e o Rust 1.88 com um push, e testar os avisos de config no app.
-2. **Correções:** #16 → #26; #17 + #27; #15; #6; desinstalação segura do #4; #7 após o teste.
+2. **Correções:** #16 → #26; #17 + #27; #15; #6; desinstalação segura do #4; #7 após o teste. — #15, #17, #27, #6 e a desinstalação segura do #4 feitos no branch `onda-2`; faltam #16, #26 e #7.
 3. **Estrutura:** #19 → #20. Em paralelo: escolha de pasta do #4.
 4. **Interface, em série:** #13 → #8 → #12; depois #9.
 5. **Multimonitor:** #5 → #10, com uma única migração da posição salva.
