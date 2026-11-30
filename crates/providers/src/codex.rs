@@ -1,3 +1,4 @@
+use lq_core::time::now_secs;
 use lq_core::model::{AgentDetail, AgentState, Meter, MeterKind, ProviderId, Usage};
 use lq_core::provider::Provider;
 use serde_json::Value;
@@ -73,10 +74,6 @@ fn window(w: &Value, fallback: MeterKind) -> Option<Meter> {
     Some(Meter { kind: window_kind(w, fallback, now), used_pct: used.clamp(0.0, 100.0), resets_at, estimated: false })
 }
 
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
 pub fn parse_usage(json: &str) -> Result<Usage, String> {
     let v: Value = serde_json::from_str(json).map_err(|e| format!("resposta inválida: {e}"))?;
     let rl = &v["rate_limit"];
@@ -102,8 +99,7 @@ impl Provider for Codex {
         let (p, age) = session_age()?;
         if age > 6 * 3600 { return None; }
         let (head, tail) = read_ends(&p)?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-        Some(detail_from_lines(&head, &tail, now - age as i64))
+        Some(detail_from_lines(&head, &tail, now_secs() - age as i64))
     }
 
     fn local_only(&self) -> bool { false }
@@ -211,7 +207,7 @@ fn latest_session(root: &std::path::Path) -> Option<(PathBuf, std::time::SystemT
     }
     let day = newest_dir(&newest_dir(&newest_dir(root)?)?)?;
     std::fs::read_dir(day).ok()?.flatten()
-        .filter(|e| e.path().extension().map_or(false, |x| x == "jsonl"))
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
         .filter_map(|e| Some((e.path(), e.metadata().ok()?.modified().ok()?)))
         .max_by_key(|(_, m)| *m)
 }
@@ -269,7 +265,8 @@ fn read_ends(p: &std::path::Path) -> Option<(String, String)> {
 
 fn session_age() -> Option<(PathBuf, u64)> {
     // activity() e detail() chamam isto a cada tick: a varredura de diretórios é reaproveitada por ~1,5 s.
-    static LATEST: std::sync::Mutex<Option<(std::time::Instant, Option<(PathBuf, std::time::SystemTime)>)>> = std::sync::Mutex::new(None);
+    type Latest = Option<(PathBuf, std::time::SystemTime)>;
+    static LATEST: std::sync::Mutex<Option<(std::time::Instant, Latest)>> = std::sync::Mutex::new(None);
     let latest = {
         let mut c = LATEST.lock().unwrap_or_else(|e| e.into_inner());
         match c.as_ref() {
@@ -286,7 +283,7 @@ fn session_age() -> Option<(PathBuf, u64)> {
 }
 
 impl Codex {
-    fn working(&self) -> bool { session_age().map_or(false, |(_, a)| a <= 8) }
+    fn working(&self) -> bool { session_age().is_some_and(|(_, a)| a <= 8) }
 }
 
 #[cfg(test)]
@@ -331,7 +328,7 @@ fn recent_sessions(root: &std::path::Path) -> Vec<(PathBuf, u64)> {
     let now = std::time::SystemTime::now();
     let mut out: Vec<(PathBuf, u64)> = days.iter()
         .flat_map(|d| std::fs::read_dir(d).ok().into_iter().flatten().flatten())
-        .filter(|e| e.path().extension().map_or(false, |x| x == "jsonl"))
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
         .filter_map(|e| {
             let age = now.duration_since(e.metadata().ok()?.modified().ok()?).ok()?.as_secs();
             (age <= CHAT_WINDOW_SECS).then(|| (e.path(), age))
@@ -391,8 +388,10 @@ fn read_index_tail(home: &std::path::Path) -> String {
 struct ChatBase { detail: lq_core::model::AgentDetail, first: Option<String> }
 
 fn load_chats() -> Vec<lq_core::model::ChatInfo> {
-    static PARSED: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (u64, std::time::SystemTime, ChatBase)>>> = std::sync::Mutex::new(None);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    /// Por arquivo: tamanho e data na última leitura, para só reler o que mudou.
+    type Parsed = std::collections::HashMap<PathBuf, (u64, std::time::SystemTime, ChatBase)>;
+    static PARSED: std::sync::Mutex<Option<Parsed>> = std::sync::Mutex::new(None);
+    let now = now_secs();
     let names = thread_names(&read_index_tail(&codex_home()));
     let sessions = recent_sessions(&codex_home().join("sessions"));
     let mut cache = PARSED.lock().unwrap_or_else(|e| e.into_inner());

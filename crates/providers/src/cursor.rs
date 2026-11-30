@@ -2,6 +2,7 @@
 //! instalados como `line-quota --hook cursor`). O limite (uso incluído do plano, ciclo mensal) só aparece se o
 //! usuário colar o cookie de sessão do painel web (`cursor_auth`): o Cursor não tem API oficial de uso para
 //! contas individuais, então usa-se o mesmo endereço que o painel do Cursor consulta (não documentado).
+use lq_core::time::now_secs;
 use lq_core::model::{AgentState, Meter, MeterKind, ProviderId, Usage};
 use lq_core::provider::Provider;
 use serde_json::Value;
@@ -16,10 +17,6 @@ pub struct Cursor { pub dir: PathBuf }
 
 impl Cursor {
     pub fn new(dir: PathBuf) -> Self { Self { dir } }
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Interpreta a resposta do painel: percentual do plano incluído (ciclo mensal) e o fim do ciclo.

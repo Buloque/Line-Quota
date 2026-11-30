@@ -1,5 +1,6 @@
 //! Claude Code: usa o JSON que o próprio Claude Code envia ao `statusLine`
 //! (`rate_limits.five_hour/seven_day`), com fallback para o endpoint OAuth (`claude_oauth`).
+use lq_core::time::now_secs;
 use lq_core::model::{AgentState, Meter, MeterKind, ProviderId, Usage};
 use lq_core::provider::Provider;
 use serde_json::{json, Value};
@@ -15,10 +16,6 @@ pub struct Claude { pub dir: PathBuf, oauth: crate::claude_oauth::OAuth }
 
 impl Claude {
     pub fn new(dir: PathBuf) -> Self { Self { dir, oauth: Default::default() } }
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn norm_window(w: &Value) -> Value {

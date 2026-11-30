@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Versão fixa: lints novos do `stable` não quebram a CI sozinhos. Atualizar de propósito.
+  TOOLCHAIN: "1.100.0"
+  # O mesmo valor de `rust-version` no Cargo.toml.
+  MSRV: "1.88.0"
+
+jobs:
+  test:
+    name: Clippy e testes
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar o Rust
+        run: rustup toolchain install $env:TOOLCHAIN --profile minimal --component clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-test-${{ env.TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Clippy
+        run: cargo "+$env:TOOLCHAIN" clippy --workspace --all-targets --locked -- -D warnings
+      - name: Testes
+        run: cargo "+$env:TOOLCHAIN" test --workspace --locked
+
+  msrv:
+    name: Rust mínimo
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar o Rust
+        run: rustup toolchain install $env:MSRV --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-msrv-${{ env.MSRV }}-${{ hashFiles('Cargo.lock') }}
+      - name: Compilar
+        run: cargo "+$env:MSRV" check --workspace --all-targets --locked

@@ -4,8 +4,10 @@ mod install;
 #[cfg(windows)]
 mod setup;
 
+use lq_core::time::now_secs;
 use lq_core::config::Config;
-use lq_core::notify::{Notifier, Snap};
+use lq_core::config_file::ConfigFile;
+use lq_core::notify::{Notification, Notifier, Severity, Snap};
 use lq_core::provider::Provider;
 use lq_ui::view::ProviderRow;
 use lq_ui::win::{self, Shared};
@@ -38,19 +40,18 @@ fn apply_detected(c: &mut Config, found: [bool; 5]) {
     }
 }
 
-/// Carrega a config; cria o arquivo com padrões se não existir.
-fn load_config() -> Config {
-    let p = config_path();
-    match std::fs::read_to_string(&p) {
-        Ok(s) => Config::from_toml(&s).unwrap_or_default(),
-        Err(_) => {
-            let mut c = Config::default();
-            apply_detected(&mut c, detect_installed());
-            if let Some(dir) = p.parent() { let _ = std::fs::create_dir_all(dir); }
-            let _ = std::fs::write(&p, c.to_toml());
-            c
-        }
-    }
+/// Carrega a config; cria o arquivo com padrões se não existir. Se ele existir e não puder ser
+/// lido, usa os padrões sem tocar no arquivo e devolve o motivo.
+fn load_config(file: &ConfigFile) -> (Config, Option<String>) {
+    let loaded = file.load();
+    if let Ok(Some(c)) = loaded { return (c, None); }
+    let mut c = Config::default();
+    apply_detected(&mut c, detect_installed());
+    let problem = match loaded {
+        Ok(_) => file.save(&c).err().map(|e| e.to_string()),
+        Err(e) => Some(e),
+    };
+    (c, problem)
 }
 
 /// Provedores ativos. Novos provedores entram aqui.
@@ -62,10 +63,6 @@ fn providers() -> Vec<Box<dyn Provider>> {
         Box::new(lq_providers::cursor::Cursor::new(lq_activity::data_dir())),
         Box::new(lq_providers::antigravity::Antigravity::new(lq_activity::data_dir())),
     ]
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Login do Claude feito pelo próprio widget (OAuth + PKCE), sem precisar do CLI.
@@ -191,8 +188,9 @@ fn main() {
     if demo {
         // Config própria na pasta temporária (nunca mexe na do usuário); `--demo` só roda com dados fictícios.
         let path = std::env::temp_dir().join("LineQuotaDemo").join("config.toml");
-        let cfg = std::fs::read_to_string(&path).ok().and_then(|s| Config::from_toml(&s).ok()).unwrap_or_default();
-        let shared = Shared::new(cfg, path, std::sync::Arc::new(ClaudeAccount));
+        let file = ConfigFile::new(path);
+        let cfg = file.load().ok().flatten().unwrap_or_default();
+        let shared = Shared::new(cfg, file, std::sync::Arc::new(ClaudeAccount));
         *shared.rows.lock().unwrap() = demo::rows(now_secs(), args.iter().any(|a| a == "--free"));
         let (tx, _rx) = mpsc::channel::<()>();
         let _ = win::run(shared, tx);
@@ -200,9 +198,14 @@ fn main() {
     }
     if !win::single_instance() { return; }
 
-    let cfg = load_config();
+    let file = ConfigFile::new(config_path());
+    let (cfg, problem) = load_config(&file);
     let idle = Duration::from_secs(cfg.codex.refresh_idle_secs.max(30));
-    let shared = Shared::new(cfg, config_path(), std::sync::Arc::new(ClaudeAccount));
+    let shared = Shared::new(cfg, file, std::sync::Arc::new(ClaudeAccount));
+    if let Some(e) = problem {
+        shared.toast(Notification::new("⚠ Line Quota: config.toml com problema",
+            format!("Usando os padrões; o arquivo não foi alterado. {e}"), Severity::Warn));
+    }
     let (tx, rx) = mpsc::channel::<()>();
     type Slot = Option<Result<lq_core::model::Usage, String>>;
     let usage: Arc<Mutex<Vec<Slot>>> = Arc::new(Mutex::new(vec![None; 5]));

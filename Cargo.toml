@@ -4,6 +4,8 @@ members = ["crates/core", "crates/activity", "crates/providers", "crates/ui", "c
 
 [workspace.package]
 edition = "2021"
+# Piso exigido pelas dependências travadas no Cargo.lock (icu_*, via ureq/url).
+rust-version = "1.88"
 version = "0.2.4"
 license = "MIT"
 

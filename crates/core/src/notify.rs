@@ -217,8 +217,7 @@ mod tests {
         assert_eq!(titles(&r), ["🔄 Codex: limite de 5 horas renovado"]);
         let r = n.update(&[snap(ProviderId::Codex, 81.0, AgentState::Idle)], &c, 30);
         assert_eq!(r.len(), 1); // limiar rearmado
-        let mut off = AlertConfig::default();
-        off.notify_reset = false;
+        let off = AlertConfig { notify_reset: false, ..Default::default() };
         n.update(&[snap(ProviderId::Codex, 92.0, AgentState::Idle)], &off, 40);
         assert!(n.update(&[snap(ProviderId::Codex, 3.0, AgentState::Idle)], &off, 50).is_empty());
     }
@@ -226,8 +225,7 @@ mod tests {
     #[test]
     fn task_done_needs_min_duration_and_debounce() {
         let mut n = Notifier::default();
-        let mut c = AlertConfig::default();
-        c.task_done_min_secs = 30;
+        let c = AlertConfig { task_done_min_secs: 30, ..Default::default() };
         let a = |s| snap(ProviderId::Claude, 0.0, s);
         n.update(&[a(AgentState::Working)], &c, 0);
         assert!(n.update(&[a(AgentState::Working)], &c, 40).is_empty());
@@ -273,8 +271,7 @@ mod tests {
     #[test]
     fn disabled_is_silent() {
         let mut n = Notifier::default();
-        let mut c = AlertConfig::default();
-        c.enabled = false;
+        let c = AlertConfig { enabled: false, ..Default::default() };
         n.update(&[snap(ProviderId::Claude, 10.0, AgentState::Idle)], &c, 0);
         assert!(n.update(&[snap(ProviderId::Claude, 99.0, AgentState::Idle)], &c, 10).is_empty());
     }

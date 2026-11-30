@@ -2,6 +2,7 @@
 //! instalados como `line-quota --hook antigravity`). As cotas (Gemini e Claude/modelos abertos) vêm do servidor
 //! local do próprio Antigravity: ele publica porta e token em `~/.gemini/antigravity/daemon/hub_*.json`, e o app
 //! consulta só `127.0.0.1` (nunca a rede). O token nunca é gravado, registrado nem mostrado.
+use lq_core::time::now_secs;
 use lq_core::model::{AgentState, Meter, MeterKind, ProviderId, Usage};
 use lq_core::provider::Provider;
 use serde_json::Value;
@@ -17,10 +18,6 @@ pub struct Antigravity { pub dir: PathBuf }
 
 impl Antigravity {
     pub fn new(dir: PathBuf) -> Self { Self { dir } }
-}
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn empty() -> Usage { Usage { provider: ProviderId::Antigravity, meters: Vec::new() } }
@@ -89,6 +86,8 @@ impl Provider for Antigravity {
     fn id(&self) -> ProviderId { ProviderId::Antigravity }
 
     /// Antigravity fechado (sem arquivo do servidor ou sem resposta) = sem medidores: fica só o ícone.
+    // O erro grande é o `ureq::Error` devolvido pela própria biblioteca; fica só aqui dentro.
+    #[allow(clippy::result_large_err)]
     fn fetch(&self) -> Result<Usage, String> {
         let Some((port, token)) = daemon_info() else { return Ok(empty()) };
         let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(4)).build();

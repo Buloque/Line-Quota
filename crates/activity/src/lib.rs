@@ -283,7 +283,7 @@ pub fn chats(dir: &Path, tool: &str, now: i64, working_stale: i64) -> Vec<ChatIn
             state, detail: d,
         });
     }
-    out.sort_by(|a, b| b.detail.updated.cmp(&a.detail.updated));
+    out.sort_by_key(|c| std::cmp::Reverse(c.detail.updated));
     out
 }
 
@@ -298,7 +298,7 @@ pub fn detail(dir: &Path, tool: &str, now: i64) -> Option<AgentDetail> {
         let Ok(v) = serde_json::from_str::<Value>(&txt) else { continue };
         let ts = v["ts"].as_i64().unwrap_or(0);
         if now - ts > GC_SECS { continue; }
-        if best.as_ref().map_or(true, |(b, _)| ts > *b) { best = Some((ts, v)); }
+        if best.as_ref().is_none_or(|(b, _)| ts > *b) { best = Some((ts, v)); }
     }
     let (ts, v) = best?;
     Some(detail_of(&v, ts))

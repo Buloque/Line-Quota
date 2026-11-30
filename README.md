@@ -80,7 +80,7 @@ Para scripts: `LineQuota-Setup.exe` abre a janela; o programa instalado aceita
 | Memória em uso | **~26 MB** (set de trabalho, até ~34 MB depois de uso), 7 MB privados; estável, sem vazamento de memória, handles ou objetos GDI |
 | CPU parado | **~1%** de um núcleo (leitura local a cada 2 s; rede em outra thread) |
 | Hooks | **~60 ms** por chamada (Claude Code, Cursor e Antigravity), sem abrir janela |
-| Código | **~6 mil linhas** de Rust em 6 crates, **117 testes** automatizados |
+| Código | **~6 mil linhas** de Rust em 6 crates, **128 testes** automatizados |
 | Dependências nativas | Win32 puro (GDI, sem frameworks de interface) |
 | Chamadas de rede | Só `api.anthropic.com` (uso do Claude), `chatgpt.com` (uso do Codex) e `cursor.com` (uso do Cursor, só se você colar o cookie); o Antigravity é lido só localmente (`127.0.0.1`); sem telemetria |
 
@@ -110,6 +110,7 @@ Cada crate faz uma coisa: `core` (modelos, config e alertas), `activity` (hooks 
 ## Privacidade e segurança
 
 - Os tokens do login do widget ficam **criptografados com DPAPI** do Windows, gravados de forma atômica; o login usa OAuth com PKCE e valida o `state`.
+- Um `config.toml` que o app não consiga ler (erro de digitação, codificação errada) nunca é sobrescrito: ele usa os padrões, avisa, e só volta a gravar depois de *Recarregar do arquivo*. O mesmo vale para edições feitas fora do app enquanto ele está aberto.
 - O token do Codex só é enviado a endereços **HTTPS** (ou `localhost`); a URL do `config.toml` é validada.
 - O hook que o Claude Code chama só lê arquivos `.jsonl` dentro da pasta do próprio Claude e sanitiza o nome dos arquivos que grava.
 - O hook do Cursor (`~/.cursor/hooks.json`) nunca bloqueia nada: responde sempre que pode seguir e só grava o estado (trabalhando/ocioso), o projeto e o último pedido, localmente.
@@ -120,7 +121,7 @@ Cada crate faz uma coisa: `core` (modelos, config e alertas), `activity` (hooks 
 
 ## Testes e verificações
 
-Antes de cada versão: `cargo test --workspace` (**117 testes**), `cargo clippy` (sem erros) e uma bateria manual no programa real.
+Antes de cada versão: `cargo test --workspace` (**128 testes**), `cargo clippy --workspace --all-targets -- -D warnings` e uma bateria manual no programa real.
 
 - **Entradas hostis:** os hooks recebem nomes de sessão com caminho (`../../x`), textos de 200 mil caracteres, JSON de tipo errado, lixo binário e 30 MB de entrada. Nada sai da pasta de atividade, os arquivos gravados ficam pequenos (textos cortados) e a leitura da entrada é limitada a 4 MiB.
 - **Fuzz dos leitores:** todo leitor de resposta ou credencial (Claude, Codex, Cursor, Antigravity, cookie, login) é alimentado com amostras truncadas, com bytes trocados e com lixo aleatório; o `config.toml` também. Pode recusar, nunca trava.
@@ -130,6 +131,8 @@ Antes de cada versão: `cargo test --workspace` (**117 testes**), `cargo clippy`
 - **Binário:** ASLR, ASLR de alta entropia e DEP ligados.
 
 ## Desenvolvimento
+
+Requer Rust 1.88 ou mais novo (toolchain MSVC) e o Windows SDK.
 
 ```powershell
 cargo test --workspace                                   # testes

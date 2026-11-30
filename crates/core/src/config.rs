@@ -1,5 +1,6 @@
 use crate::model::ProviderId;
-use serde::{Deserialize, Serialize};
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -25,7 +26,7 @@ impl Default for ProviderConfig {
 #[serde(default)]
 pub struct AlertConfig {
     pub enabled: bool,
-    /// Limiares de uso (%) que disparam aviso, em ordem crescente.
+    /// Limiares de uso (%) que disparam aviso, em ordem crescente. Vazio: sem avisos de limite.
     pub thresholds: Vec<f32>,
     pub toast: bool,
     pub sound: bool,
@@ -40,6 +41,18 @@ impl Default for AlertConfig {
     fn default() -> Self {
         Self { enabled: true, thresholds: vec![80.0, 90.0, 95.0], toast: true, sound: false,
                notify_reset: true, notify_task_done: true, notify_needs_input: true, task_done_min_secs: 30 }
+    }
+}
+
+impl AlertConfig {
+    /// Põe os limiares em ordem, sem repetidos, só com valores de uso possíveis: (0, 100].
+    /// Uma lista vazia é uma escolha e fica; uma lista sem nenhum valor válido volta ao padrão.
+    fn normalize(&mut self) {
+        if self.thresholds.is_empty() { return; }
+        self.thresholds.retain(|t| *t > 0.0 && *t <= 100.0); // NaN também sai
+        self.thresholds.sort_by(f32::total_cmp);
+        self.thresholds.dedup();
+        if self.thresholds.is_empty() { self.thresholds = Self::default().thresholds; }
     }
 }
 
@@ -100,7 +113,7 @@ pub struct UiConfig {
     pub autostart: bool,
     /// Número, barra de progresso ou ambos.
     pub display: DisplayMode,
-    /// Indicador de atividade: linha ao redor do ícone ou ponto.
+    /// Indicador de atividade: ponto grande ou pequeno.
     pub activity_style: ActivityStyle,
     /// Formato do gráfico (barra horizontal, vertical, círculo ou blocos).
     pub bar_style: BarStyle,
@@ -127,7 +140,15 @@ pub struct UiConfig {
     /// Painel em árvore: só chats em execução ou ativos nesta janela (minutos).
     pub chat_window_mins: u32,
     /// Ordem dos provedores na barra (o usuário escolhe nas Configurações). Faltantes entram no fim; repetidos e desconhecidos saem.
+    #[serde(deserialize_with = "known_providers")]
     pub provider_order: Vec<ProviderId>,
+}
+
+/// Um nome de provedor desconhecido (erro de digitação, versão mais nova) não invalida a config.
+fn known_providers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ProviderId>, D::Error> {
+    Ok(Vec::<String>::deserialize(d)?.iter()
+        .filter_map(|s| ProviderId::deserialize(StrDeserializer::<ValueError>::new(s)).ok())
+        .collect())
 }
 
 impl Default for UiConfig {
@@ -249,6 +270,7 @@ impl Config {
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
         let mut c: Self = toml::from_str(s.trim_start_matches('\u{feff}'))?;
         c.fill_defaults();
+        c.alerts.normalize();
         Ok(c)
     }
     pub fn to_toml(&self) -> String { toml::to_string_pretty(self).unwrap_or_default() }
@@ -315,6 +337,25 @@ activity_style = \"ring\"").unwrap().ui.activity_style, ActivityStyle::Dot);
             let _ = Config::from_toml(&String::from_utf8_lossy(&m)); // pode recusar, nunca entrar em pânico
         }
         assert!(Config::from_toml(&base).is_ok());
+    }
+
+    #[test]
+    fn thresholds_are_normalized() {
+        let t = |list: &str| Config::from_toml(&format!("[alerts]\nthresholds = {list}")).unwrap().alerts.thresholds;
+        assert_eq!(t("[95.0, 80.0, 80.0, 150.0, -5.0, 0.0, nan, inf]"), [80.0, 95.0]);
+        assert_eq!(t("[100.0, 50.0]"), [50.0, 100.0]);
+        assert!(t("[]").is_empty()); // escolha do usuário: sem avisos de limite
+        assert_eq!(t("[101.0, nan]"), AlertConfig::default().thresholds);
+        let mut off = Config::default();
+        off.alerts.thresholds.clear();
+        assert_eq!(Config::from_toml(&off.to_toml()).unwrap(), off);
+    }
+
+    #[test]
+    fn unknown_providers_in_the_order_are_ignored() {
+        let c = Config::from_toml("[ui]\nmonitor = 2\nprovider_order = [\"codex\", \"copilot\", \"Claude\", \"claude\"]").unwrap();
+        assert_eq!(c.ui.provider_order, [ProviderId::Codex, ProviderId::Claude]);
+        assert_eq!(c.ui.monitor, 2);
     }
 
     #[test]

@@ -49,7 +49,7 @@ pub(super) unsafe fn open(tile: HWND) {
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc), hInstance: hinst.into(), lpszClassName: class,
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-        hIcon: LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default(),
+        hIcon: LoadIconW(hinst, PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
         hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
         ..Default::default()
     };
@@ -201,7 +201,7 @@ unsafe fn sync(h: HWND) {
         let n = SendMessageW(fc, CB_GETCOUNT, WPARAM(0), LPARAM(0)).0;
         for i in 0..n {
             let d = SendMessageW(fc, CB_GETITEMDATA, WPARAM(i as usize), LPARAM(0)).0 as usize;
-            if FONTS.get(d).map_or(false, |f| *f == u.font) { SendMessageW(fc, CB_SETCURSEL, WPARAM(i as usize), LPARAM(0)); }
+            if FONTS.get(d).is_some_and(|f| *f == u.font) { SendMessageW(fc, CB_SETCURSEL, WPARAM(i as usize), LPARAM(0)); }
         }
     }
     let status = if ctx.shared.account.logged_in() { "Claude: conectado" } else { "Claude: não conectado" };
