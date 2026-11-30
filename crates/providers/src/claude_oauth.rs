@@ -92,7 +92,10 @@ fn fetch_now(now_ms: i64) -> Result<Usage, String> {
 
 /// Cache com TTL: o poller roda a cada 2 s, a rede só a cada 3 min (1 min após erro).
 #[derive(Default)]
-pub struct OAuth { cache: Mutex<Option<(Instant, u32, Result<Usage, String>)>> }
+pub struct OAuth { cache: Mutex<Option<Cached>> }
+
+/// Quando foi buscado, a geração do login e o resultado.
+type Cached = (Instant, u32, Result<Usage, String>);
 
 impl OAuth {
     pub fn get(&self, now_ms: i64) -> Result<Usage, String> {

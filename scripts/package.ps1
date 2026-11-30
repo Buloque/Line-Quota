@@ -3,10 +3,11 @@
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $env:Path += ";$env:USERPROFILE\.cargo\bin"
-cargo build --release -p line-quota
+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) { throw 'cargo nao encontrado: instale o Rust em https://rustup.rs' }
+cargo build --release --locked -p line-quota
 if ($LASTEXITCODE -ne 0) { throw 'falha no build do app' }
 $env:LQ_PAYLOAD = (Resolve-Path target\release\line-quota.exe).Path
-cargo build --release -p line-quota-setup
+cargo build --release --locked -p line-quota-setup
 if ($LASTEXITCODE -ne 0) { throw 'falha no build do instalador' }
 $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 New-Item -ItemType Directory -Force dist | Out-Null

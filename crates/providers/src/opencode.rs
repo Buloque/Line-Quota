@@ -50,7 +50,7 @@ pub fn plan_from_auth(auth: Option<&str>) -> Plan {
         return Plan::Free;
     };
     let Some(o) = v.as_object().filter(|o| !o.is_empty()) else { return Plan::Free };
-    if o.get("openai").map_or(false, |e| e["type"] == "oauth") { Plan::ChatGpt } else { Plan::ApiKey }
+    if o.get("openai").is_some_and(|e| e["type"] == "oauth") { Plan::ChatGpt } else { Plan::ApiKey }
 }
 
 impl OpenCode {
@@ -73,8 +73,7 @@ impl Provider for OpenCode {
 
     fn chats(&self) -> Vec<ChatInfo> {
         CHAT_CACHE.get_or_init(|| TtlCache::new(4)).get_or(|| {
-            let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-            read_chats(&self.data_dir.join("opencode.db"), ms).unwrap_or_default()
+            read_chats(&self.data_dir.join("opencode.db"), lq_core::time::now_ms()).unwrap_or_default()
         })
     }
 }
@@ -149,11 +148,11 @@ pub fn read_chats(db: &std::path::Path, now_ms: i64) -> Result<Vec<ChatInfo>, ru
     };
     let mut out = Vec::new();
     for (id, title, dir, updated, busy, idle) in rows {
-        let working = busy.map_or(false, |b| idle.map_or(true, |i| b > i)) && now_ms - updated < 10 * 60 * 1000;
+        let working = busy.is_some_and(|b| idle.is_none_or(|i| b > i)) && now_ms - updated < 10 * 60 * 1000;
         let user: Option<Value> = last(&id, "user").and_then(|d| serde_json::from_str(&d).ok());
         let prompt = user.as_ref().and_then(|u| u["text"].as_str()).map(|t| clip(t, 140));
         let tool = last(&id, "assistant").and_then(|d| last_tool(&d));
-        let generic = title.as_deref().map_or(true, |t| t.trim().is_empty() || t.starts_with("New session"));
+        let generic = title.as_deref().is_none_or(|t| t.trim().is_empty() || t.starts_with("New session"));
         let title = if generic { prompt.as_deref().map(|p| clip(p, 48)).unwrap_or_else(|| "Chat".into()) } else { clip(title.as_deref().unwrap_or(""), 48) };
         let project = lq_core::model::project_from_dir(&dir);
         out.push(ChatInfo {

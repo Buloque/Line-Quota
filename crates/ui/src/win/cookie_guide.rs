@@ -34,7 +34,7 @@ pub(super) fn run() -> Option<String> {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc), hInstance: hinst.into(), lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(hinst, PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
             hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
             ..Default::default()
         };

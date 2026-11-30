@@ -119,7 +119,7 @@ fn set_text(h: HWND, id: usize, text: &str) {
 }
 
 fn checked(h: HWND, id: usize) -> bool {
-    unsafe { GetDlgItem(h, id as i32).map_or(false, |c| SendMessageW(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1) }
+    unsafe { GetDlgItem(h, id as i32).is_ok_and(|c| SendMessageW(c, BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1) }
 }
 
 fn show(h: HWND, id: usize, on: bool) {
@@ -153,7 +153,7 @@ pub fn run() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc), hInstance: hinst.into(), lpszClassName: class,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(hinst, PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(hinst, PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
             hbrBackground: HBRUSH(WHITE.load(Ordering::Relaxed) as *mut c_void),
             ..Default::default()
         };

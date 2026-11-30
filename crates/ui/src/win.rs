@@ -4,7 +4,9 @@
 //! suaves e o resto é transparente, sem franjas de cor.
 use crate::layout::{offset_of, place_on_bar, place_tile, Rect};
 use crate::view::{flyout_tree, segments, should_hide, tooltip, visible_ids, FlyKind, Level, ProviderRow, Seg, Tone};
+use lq_core::time::now_secs;
 use lq_core::config::{ActivityStyle, Anchor, BarStyle, Config, DisplayMode, LabelStyle};
+use lq_core::config_file::{ConfigFile, SaveError};
 use lq_core::model::ProviderId;
 use lq_core::notify::{Notification, Severity};
 use std::collections::VecDeque;
@@ -93,16 +95,18 @@ const ID_QUIT: usize = 93;
 pub struct Shared {
     pub rows: Mutex<Vec<ProviderRow>>,
     pub config: Mutex<Config>,
-    pub config_path: PathBuf,
+    pub config_file: ConfigFile,
+    /// Já avisou que a config não está sendo gravada (um aviso por problema, sem empilhar janelas).
+    save_warned: AtomicBool,
     pub account: Arc<dyn crate::Account>,
     toasts: Mutex<VecDeque<Notification>>,
     hwnd: AtomicIsize,
 }
 
 impl Shared {
-    pub fn new(config: Config, config_path: PathBuf, account: Arc<dyn crate::Account>) -> Arc<Self> {
+    pub fn new(config: Config, config_file: ConfigFile, account: Arc<dyn crate::Account>) -> Arc<Self> {
         Arc::new(Self {
-            rows: Mutex::new(Vec::new()), config: Mutex::new(config), config_path, account,
+            rows: Mutex::new(Vec::new()), config: Mutex::new(config), config_file, account, save_warned: AtomicBool::new(false),
             toasts: Mutex::new(VecDeque::new()), hwnd: AtomicIsize::new(0),
         })
     }
@@ -124,10 +128,20 @@ impl Shared {
         }
     }
 
+    /// Grava a config; se não der, avisa que a mudança vale só até o app fechar.
     fn save(&self) {
-        let txt = self.config.lock().unwrap().to_toml();
-        if let Some(dir) = self.config_path.parent() { let _ = std::fs::create_dir_all(dir); }
-        let _ = std::fs::write(&self.config_path, txt);
+        let config = self.config.lock().unwrap().clone(); // sem a trava durante o aviso
+        let Err(e) = self.config_file.save(&config) else {
+            self.save_warned.store(false, Ordering::Relaxed);
+            return;
+        };
+        if self.save_warned.swap(true, Ordering::Relaxed) { return; }
+        let advice = match e {
+            SaveError::Changed(_) => "Use \"Recarregar do arquivo\" nas configurações (depois de corrigi-lo, se houver erro). Até lá, as mudanças feitas no app valem só enquanto ele estiver aberto.",
+            SaveError::Io(_) => "Veja se o arquivo não está somente leitura ou em uso. O app tenta de novo na próxima mudança.",
+        };
+        message("Line Quota — configuração não gravada",
+            &format!("{}\n\n{e}\n\n{advice}", self.config_file.path().display()));
     }
 }
 
@@ -184,6 +198,7 @@ pub fn run(shared: Arc<Shared>, refresh: Sender<()>) -> windows::core::Result<()
         )?;
         shared.hwnd.store(hwnd.0 as isize, Ordering::Relaxed);
         add_tray(hwnd);
+        let _ = PostMessageW(hwnd, WM_TOAST, WPARAM(0), LPARAM(0)); // avisos enfileirados antes da janela
         relayout(hwnd);
         SetTimer(hwnd, TIMER_POS, 1000, None);
         SetTimer(hwnd, TIMER_RAISE, 250, None);
@@ -533,6 +548,8 @@ unsafe fn draw_multi(hdc: HDC, x: i32, height: i32, parts: &[(f32, COLORREF, Ton
 }
 
 /// Desenha um gráfico dentro de um retângulo; `ring_t` é a espessura do anel (formato círculo).
+// Argumentos soltos de desenho GDI; agrupá-los não ajuda a ler.
+#[allow(clippy::too_many_arguments)]
 unsafe fn draw_gauge_rect(hdc: HDC, x: i32, top: i32, w: i32, h: i32, f: f32, color: COLORREF, style: BarStyle, light: bool, ring_t: i32) {
     let track = COLORREF(if light { 0x00C8C8C8 } else { 0x00484848 });
     match style {
@@ -673,7 +690,7 @@ unsafe fn render(hwnd: HWND, segs: &[Seg], rect: Rect, transparent: bool, light:
         let black = px.to_vec();
         fill(mem, &full, COLORREF(0x00FFFFFF));
         run_items(mem, segs, pad, h, true, light);
-        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let b = &black[i * 4..i * 4 + 3];
             let d: i32 = (0..3).map(|c| (p[c] as i32 - b[c] as i32).max(0)).sum::<i32>() / 3;
             let a = (255 - d).clamp(0, 255);
@@ -683,7 +700,7 @@ unsafe fn render(hwnd: HWND, segs: &[Seg], rect: Rect, transparent: bool, light:
     } else {
         fill(mem, &full, COLORREF(if light { 0x00F3F3F3 } else { 0x00202020 }));
         run_items(mem, segs, pad, h, true, light);
-        for p in px.chunks_exact_mut(4) { p[3] = 255; }
+        for p in px.as_chunks_mut::<4>().0 { p[3] = 255; }
     }
 
     let pos = POINT { x: rect.l, y: rect.t };
@@ -757,7 +774,7 @@ unsafe fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
         uCallbackMessage: WM_TRAY,
         // Ícone embutido no exe (recurso 1); se faltar, o padrão do Windows.
         hIcon: GetModuleHandleW(None).ok()
-            .and_then(|h| LoadIconW(h, PCWSTR(1 as *const u16)).ok())
+            .and_then(|h| LoadIconW(h, PCWSTR(std::ptr::without_provenance(1))).ok())
             .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
             .unwrap_or_default(),
         ..Default::default()
@@ -995,8 +1012,9 @@ unsafe fn apply_command(hwnd: HWND, id: usize) -> bool {
     let sh = &ctx.shared;
     match id {
         ID_OPEN_CONFIG => {
-            sh.save();
-            let p = wide0(&format!("\"{}\"", sh.config_path.to_string_lossy()));
+            // Só cria o arquivo se faltar: gravar por cima apagaria o que o usuário veio editar.
+            if !sh.config_file.path().exists() { sh.save(); }
+            let p = wide0(&format!("\"{}\"", sh.config_file.path().to_string_lossy()));
             ShellExecuteW(None, w!("open"), w!("notepad.exe"), PCWSTR(p.as_ptr()), None, SW_SHOWNORMAL);
             return false;
         }
@@ -1055,11 +1073,15 @@ unsafe fn apply_command(hwnd: HWND, id: usize) -> bool {
         ID_CURSOR_CLEAR => { sh.account.cursor_clear(); request_refresh(); return true; }
         ID_QUIT => { let _ = DestroyWindow(hwnd); return false; }
         ID_RELOAD => {
-            if let Ok(txt) = std::fs::read_to_string(&sh.config_path) {
-                if let Ok(c) = Config::from_toml(&txt) {
+            match sh.config_file.load() {
+                Ok(Some(c)) => {
                     *sh.config.lock().unwrap() = c;
+                    sh.save_warned.store(false, Ordering::Relaxed);
                     return true;
                 }
+                Ok(None) => sh.save(), // apagado: recria com a config atual
+                Err(e) => message("Line Quota — configuração não recarregada",
+                    &format!("{}\n\n{e}\n\nNada mudou.", sh.config_file.path().display())),
             }
             return false;
         }
@@ -1173,7 +1195,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
             let o = rect_of(hwnd).map_or((0, 0), |r| (r.l, r.t));
-            let can_move = CTX.get().map_or(false, |c| !c.shared.config.lock().unwrap().ui.locked);
+            let can_move = CTX.get().is_some_and(|c| !c.shared.config.lock().unwrap().ui.locked);
             *DRAG.lock().unwrap() = Some(Drag { cursor: (pt.x, pt.y), origin: o, moved: false, can_move });
             SetCapture(hwnd);
             LRESULT(0)
@@ -1237,10 +1259,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 }
 
 // ---------- Painel de detalhes (flyout) ----------
-
-fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
 
 /// Calcula as faixas de clique de cada provedor (separados pelo texto de 3 espaços).
 unsafe fn update_hits(hdc: HDC, segs: &[Seg], ids: &[ProviderId], content_w: i32) {
@@ -1513,7 +1531,7 @@ unsafe extern "system" fn fly_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
-            let inside = |r: Option<Rect>| r.map_or(false, |r| pt.x >= r.l && pt.x < r.r && pt.y >= r.t && pt.y < r.b);
+            let inside = |r: Option<Rect>| r.is_some_and(|r| pt.x >= r.l && pt.x < r.r && pt.y >= r.t && pt.y < r.b);
             let tile = CTX.get().map(|c| HWND(c.shared.hwnd.load(Ordering::Relaxed) as *mut _)).unwrap_or_default();
             let down = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| GetAsyncKeyState(k.0 as i32) < 0);
             let clicked_away = down && !inside(rect_of(hwnd)) && !inside(rect_of(tile));
@@ -1596,17 +1614,19 @@ pub fn confirm_with_check(title: &str, heading: &str, text: &str, ok: &str, chec
         TASKDIALOG_BUTTON { nButtonID: ID_OK, pszButtonText: PCWSTR(okw.as_ptr()) },
         TASKDIALOG_BUTTON { nButtonID: ID_CANCEL, pszButtonText: PCWSTR(cancel.as_ptr()) },
     ];
-    let mut cfg = TASKDIALOGCONFIG::default();
-    cfg.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as u32;
-    cfg.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW
-        | if check_default { TDF_VERIFICATION_FLAG_CHECKED } else { TASKDIALOG_FLAGS(0) };
-    cfg.pszWindowTitle = PCWSTR(t.as_ptr());
-    cfg.pszMainInstruction = PCWSTR(h.as_ptr());
-    cfg.pszContent = PCWSTR(c.as_ptr());
-    cfg.pszVerificationText = PCWSTR(chk.as_ptr());
-    cfg.pButtons = buttons.as_ptr();
-    cfg.cButtons = buttons.len() as u32;
-    cfg.nDefaultButton = ID_OK;
+    let cfg = TASKDIALOGCONFIG {
+        cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW
+            | if check_default { TDF_VERIFICATION_FLAG_CHECKED } else { TASKDIALOG_FLAGS(0) },
+        pszWindowTitle: PCWSTR(t.as_ptr()),
+        pszMainInstruction: PCWSTR(h.as_ptr()),
+        pszContent: PCWSTR(c.as_ptr()),
+        pszVerificationText: PCWSTR(chk.as_ptr()),
+        pButtons: buttons.as_ptr(),
+        cButtons: buttons.len() as u32,
+        nDefaultButton: ID_OK,
+        ..Default::default()
+    };
     let (mut pressed, mut checked) = (0i32, BOOL(0));
     unsafe { TaskDialogIndirect(&cfg, Some(&mut pressed), None, Some(&mut checked)).ok()?; }
     (pressed == ID_OK).then_some(checked.as_bool())

@@ -311,7 +311,7 @@ pub fn flyout_tree(row: &ProviderRow, toggled: &HashSet<String>, now: i64, windo
     // Só chats em execução/aguardando ou com atividade dentro da janela configurada.
     let limit = now - window_mins as i64 * 60;
     let recent: Vec<ChatInfo> = row.chats.iter()
-        .filter(|c| c.state != AgentState::Idle || c.detail.updated.map_or(false, |u| u >= limit))
+        .filter(|c| c.state != AgentState::Idle || c.detail.updated.is_some_and(|u| u >= limit))
         .cloned().collect();
     let mut v = vec![title_line(row)];
     if recent.is_empty() {
@@ -372,10 +372,10 @@ mod tests {
             result: Ok(Usage { provider: ProviderId::Codex, meters: vec![Meter { kind: MeterKind::Monthly, used_pct: 12.0, resets_at: None, estimated: false }] }),
         };
         let mut c = cfg(DisplayMode::Number, LabelStyle::Text);
-        assert_eq!(flat(&segments(&[free.clone()], &c)), "Cx 30d 12%");
+        assert_eq!(flat(&segments(std::slice::from_ref(&free), &c)), "Cx 30d 12%");
         c.codex.show_weekly = false; // esconder o semanal não esconde o mensal
-        assert_eq!(flat(&segments(&[free.clone()], &c)), "Cx 30d 12%");
-        assert!(tooltip(&[free.clone()], &Config::default()).contains("30d 12%"));
+        assert_eq!(flat(&segments(std::slice::from_ref(&free), &c)), "Cx 30d 12%");
+        assert!(tooltip(std::slice::from_ref(&free), &Config::default()).contains("30d 12%"));
         assert!(limit_lines(&free, 0).iter().any(|l| l.label == "Mensal"));
     }
 
@@ -585,7 +585,7 @@ mod tree_tests {
 
 /// "30 min", "2 h", "24 h".
 pub fn fmt_window(mins: u32) -> String {
-    if mins >= 60 && mins % 60 == 0 { format!("{} h", mins / 60) } else { format!("{mins} min") }
+    if mins >= 60 && mins.is_multiple_of(60) { format!("{} h", mins / 60) } else { format!("{mins} min") }
 }
 
 #[cfg(test)]
@@ -633,8 +633,8 @@ mod window_tests {
         c.antigravity.enabled = true;
         c.ui.display = DisplayMode::Bar;
         c.ui.auto_mode = false;
-        let multi = |c: &Config| segments(&[row.clone()], c).into_iter().find_map(|s| if let Seg::Multi(p, _) = s { Some(p).filter(|p| p.len() > 1) } else { None });
-        let bars = |c: &Config| segments(&[row.clone()], c).iter().filter(|s| matches!(s, Seg::Multi(p, _) if p.len() == 1)).count();
+        let multi = |c: &Config| segments(std::slice::from_ref(&row), c).into_iter().find_map(|s| if let Seg::Multi(p, _) = s { Some(p).filter(|p| p.len() > 1) } else { None });
+        let bars = |c: &Config| segments(std::slice::from_ref(&row), c).iter().filter(|s| matches!(s, Seg::Multi(p, _) if p.len() == 1)).count();
         // juntas (padrão): um gráfico com as 3 cotas, na ordem Gemini, Claude semanal, Claude 5 h
         let p = multi(&c).unwrap();
         assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![Level::Normal, Level::Normal, Level::Crit]);
@@ -662,9 +662,9 @@ mod window_tests {
                     let mut c = Config::default();
                     c.antigravity.enabled = true; c.ui.auto_mode = false; c.ui.bar_style = style; c.ui.display = display;
                     c.antigravity_view.combined = combined;
-                    let segs = segments(&[row.clone()], &c);
+                    let segs = segments(std::slice::from_ref(&row), &c);
                     assert!(!segs.is_empty());
-                    let _ = tooltip(&[row.clone()], &c);
+                    let _ = tooltip(std::slice::from_ref(&row), &c);
                     let _ = flyout_tree(&row, &HashSet::new(), 1_000, 30);
                 }
             }

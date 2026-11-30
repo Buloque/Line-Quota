@@ -2,6 +2,7 @@
 name = "lq-providers"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
@@ -9,5 +10,6 @@ lq-core = { path = "../core" }
 lq-activity = { path = "../activity" }
 serde_json.workspace = true
 ureq.workspace = true
+# `bundled`: SQLite compilado junto, com versão fixa e sem DLL ou biblioteca externa no build.
 rusqlite = { version = "0.32", features = ["bundled"] }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
