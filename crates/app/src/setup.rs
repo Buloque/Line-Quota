@@ -46,6 +46,24 @@ fn copy_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     last
 }
 
+/// Argumentos do cmd adiado que remove a instalação: apaga só o que o app grava na pasta (o próprio .exe) e
+/// depois a pasta, apenas se ficar vazia (`rmdir` sem /S). Sem o .exe lá dentro, não faz nada.
+/// O cmd expande % ^ & e aspas: caminhos com esses caracteres não passam pelo cmd (a pasta fica; sem risco).
+fn cleanup_args(dir: &Path) -> Option<String> {
+    let d = dir.to_str()?;
+    if d.contains(['%', '^', '&', '"', '!', '|', '<', '>']) { return None; }
+    let exe = format!(r"{d}\{EXE_NAME}");
+    // `exist "...\*"` só vale para pastas: uma pasta chamada line-quota.exe não é nossa (e o `del` a esvaziaria).
+    Some(format!(r#"/C ping -n 3 127.0.0.1 >nul & if exist "{exe}" if not exist "{exe}\*" (del /F /Q /A "{exe}" & rmdir "{d}")"#))
+}
+
+/// O cmd roda a partir de System32: dentro da pasta do app ele a prenderia (e um `ping` de lá seria executado).
+fn cleanup_command(args: &str) -> Command {
+    let mut c = Command::new(system_exe("cmd.exe"));
+    c.raw_arg(args).current_dir(system_exe("")).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
 /// Mensagem final: caixa de diálogo, a não ser em modo silencioso.
 fn report(quiet: bool, title: &str, text: &str) {
     if quiet { eprintln!("{text}"); } else { win::info_box(title, text); }
@@ -132,16 +150,13 @@ pub fn uninstall_app(quiet: bool, purge: bool) {
         let _ = std::fs::remove_dir_all(&local);
         let _ = std::fs::remove_dir_all(&cfg);
     }
-    // O próprio .exe está em uso: um cmd separado apaga a pasta logo depois que este processo sair.
-    // O cmd expande % ^ & e aspas: caminhos com esses caracteres não passam pelo cmd (a pasta fica; sem risco).
-    let d = dir.to_string_lossy().to_string();
-    if !d.contains(['%', '^', '&', '"', '!', '|', '<', '>']) {
-        let _ = Command::new(system_exe("cmd.exe"))
-            .raw_arg(format!("/C ping -n 3 127.0.0.1 >nul & rmdir /S /Q \"{d}\""))
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(DETACHED | CREATE_NO_WINDOW).spawn();
-    }
     report(quiet, "Line Quota",
         &format!("Line Quota removido.{}", if purge { String::new() } else { format!("\n\nSuas configurações foram mantidas em {}.", cfg.display()) }));
+    // O próprio .exe está em uso: um cmd separado o apaga logo depois que este processo sair
+    // (por isso só depois da mensagem, que segura o processo aberto até o OK).
+    if let Some(args) = cleanup_args(&dir) {
+        let _ = cleanup_command(&args).creation_flags(DETACHED | CREATE_NO_WINDOW).spawn();
+    }
 }
 
 /// Desinstalador interativo (Aplicativos instalados do Windows): confirma e oferece apagar as configurações.
@@ -174,5 +189,80 @@ pub fn run(args: &[String]) -> bool {
         Some("--uninstall") => { uninstall_wizard(has("--purge")); true }
         None if is_setup_exe() => { install_wizard(); true }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pasta temporária com espaços, acentos e parênteses, como um perfil de usuário real pode ter.
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("lq remoção (ç ã 日) {name} {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// Roda de verdade o cmd da desinstalação, só contra a pasta temporária.
+    fn cleanup(dir: &Path) {
+        assert!(dir.starts_with(std::env::temp_dir()));
+        cleanup_command(&cleanup_args(dir).unwrap()).creation_flags(CREATE_NO_WINDOW).status().unwrap();
+    }
+
+    #[test]
+    fn cleanup_keeps_files_that_are_not_ours() {
+        let d = temp("extra");
+        std::fs::write(d.join(EXE_NAME), "falso").unwrap();
+        std::fs::write(d.join("meu arquivo.txt"), "meu").unwrap();
+        std::fs::create_dir_all(d.join("minha pasta")).unwrap();
+        std::fs::write(d.join("minha pasta").join("nota.txt"), "nota").unwrap();
+        cleanup(&d);
+        assert!(!d.join(EXE_NAME).exists());
+        assert_eq!(std::fs::read_to_string(d.join("meu arquivo.txt")).unwrap(), "meu");
+        assert_eq!(std::fs::read_to_string(d.join("minha pasta").join("nota.txt")).unwrap(), "nota");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn cleanup_removes_folder_left_empty() {
+        let d = temp("vazia");
+        let exe = d.join(EXE_NAME);
+        std::fs::write(&exe, "falso").unwrap();
+        let mut perm = std::fs::metadata(&exe).unwrap().permissions();
+        perm.set_readonly(true); // a cópia herda o "somente leitura" do original
+        std::fs::set_permissions(&exe, perm).unwrap();
+        // Oculto e de sistema: sem `/A` o `del` não enxerga o arquivo.
+        assert!(Command::new(system_exe("attrib.exe")).arg("+h").arg("+s").arg(&exe).creation_flags(CREATE_NO_WINDOW).status().unwrap().success());
+        cleanup(&d);
+        assert!(!d.exists());
+    }
+
+    #[test]
+    fn cleanup_runs_outside_the_app_folder() {
+        assert_eq!(cleanup_command("").get_current_dir(), Some(system_exe("").as_path()));
+    }
+
+    #[test]
+    fn cleanup_does_nothing_without_our_exe() {
+        let d = temp("alheia");
+        cleanup(&d);
+        assert!(d.is_dir()); // nem a pasta vazia é removida
+        std::fs::write(d.join("meu.txt"), "meu").unwrap();
+        cleanup(&d);
+        assert!(d.join("meu.txt").is_file());
+        // Uma *pasta* com o nome do programa também não é nossa.
+        std::fs::create_dir_all(d.join(EXE_NAME)).unwrap();
+        std::fs::write(d.join(EXE_NAME).join("dentro.txt"), "x").unwrap();
+        cleanup(&d);
+        assert!(d.join(EXE_NAME).join("dentro.txt").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn cleanup_refuses_paths_cmd_would_expand() {
+        for c in ['%', '^', '&', '"', '!', '|', '<', '>'] {
+            assert_eq!(cleanup_args(Path::new(&format!(r"C:\a{c}b\LineQuota"))), None);
+        }
     }
 }

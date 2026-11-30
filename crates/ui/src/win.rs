@@ -1038,7 +1038,7 @@ unsafe fn apply_command(hwnd: HWND, id: usize) -> bool {
         }
         ID_ALERT_TEST => {
             let mut n = Notification::new("🔔 Line Quota: notificação de teste", "Se você está vendo isto, os alertas funcionam.", Severity::Info);
-            n.progress = Some(lq_core::notify::Progress { fraction: 0.62, title: "Exemplo: limite de 5 horas".into(), status: "62% usado".into() });
+            n.progress = Some(lq_core::notify::Progress { fraction: 0.62, title: "Exemplo: limite de 5 horas".into(), status: "5h: 62% usado".into(), value: "Semana: 40% usado".into() });
             sh.toast(n);
             return false;
         }

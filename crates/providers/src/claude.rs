@@ -1,12 +1,13 @@
 //! Claude Code: usa o JSON que o próprio Claude Code envia ao `statusLine`
 //! (`rate_limits.five_hour/seven_day`), com fallback para o endpoint OAuth (`claude_oauth`).
+use crate::claude_auth::Store;
 use lq_core::time::now_secs;
 use lq_core::model::{AgentState, Meter, MeterKind, ProviderId, Usage};
 use lq_core::provider::Provider;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-const SNAPSHOT: &str = "claude.json";
+pub(crate) const SNAPSHOT: &str = "claude.json";
 const WORKING_STALE_SECS: i64 = 30 * 60;
 const SNAPSHOT_FRESH_SECS: i64 = 15 * 60;
 /// Snapshot gravado a partir do OAuth: vale pouco (o OAuth é consultado de novo depois disso).
@@ -16,6 +17,25 @@ pub struct Claude { pub dir: PathBuf, oauth: crate::claude_oauth::OAuth }
 
 impl Claude {
     pub fn new(dir: PathBuf) -> Self { Self { dir, oauth: Default::default() } }
+
+    fn fetch_with(&self, store: &Store, now: i64, oauth: impl FnOnce() -> Result<Usage, String>) -> Result<Usage, String> {
+        let read = || std::fs::read_to_string(self.dir.join(SNAPSHOT)).ok();
+        let fresh = read().and_then(|t| {
+            let ts = serde_json::from_str::<Value>(&t).ok()?["ts"].as_i64()?;
+            let limit = if serde_json::from_str::<Value>(&t).ok()?["src"] == "oauth" { OAUTH_SNAPSHOT_FRESH_SECS } else { SNAPSHOT_FRESH_SECS };
+            (now - ts < limit).then(|| usage_from_snapshot(&t, now).ok()).flatten()
+        });
+        if let Some(u) = fresh { return Ok(u); }
+        let gen = store.generation();
+        oauth().and_then(|u| {
+            // Login/logout durante a consulta: o resultado é da conta anterior, não é gravado nem mostrado.
+            store.if_current(gen, || { let _ = store_oauth_snapshot(&self.dir, &u, now); }) // sobrevive a reinícios e a falhas (ex.: HTTP 429)
+                .ok_or("Claude: a conta mudou, atualizando")?;
+            Ok(u)
+        })
+        // Relido: um login/logout durante a consulta apaga o snapshot da conta anterior.
+        .or_else(|e| read().and_then(|t| usage_from_snapshot(&t, now).ok()).ok_or(e))
+    }
 }
 
 fn norm_window(w: &Value) -> Value {
@@ -70,17 +90,7 @@ impl Provider for Claude {
     /// se o OAuth falhar, usa o snapshot antigo (com reset aplicado) em vez de nada.
     fn fetch(&self) -> Result<Usage, String> {
         let now = now_secs();
-        let snap = std::fs::read_to_string(self.dir.join(SNAPSHOT)).ok();
-        let fresh = snap.as_deref().and_then(|t| {
-            let ts = serde_json::from_str::<Value>(t).ok()?["ts"].as_i64()?;
-            let limit = if serde_json::from_str::<Value>(t).ok()?["src"] == "oauth" { OAUTH_SNAPSHOT_FRESH_SECS } else { SNAPSHOT_FRESH_SECS };
-            (now - ts < limit).then(|| usage_from_snapshot(t, now).ok()).flatten()
-        });
-        if let Some(u) = fresh { return Ok(u); }
-        match self.oauth.get(now * 1000) {
-            Ok(u) => { let _ = store_oauth_snapshot(&self.dir, &u, now); Ok(u) } // sobrevive a reinícios e a falhas (ex.: HTTP 429)
-            Err(e) => snap.as_deref().and_then(|t| usage_from_snapshot(t, now).ok()).ok_or(e),
-        }
+        self.fetch_with(crate::claude_auth::store(), now, || self.oauth.get(now * 1000))
     }
 
     fn local_only(&self) -> bool { true }
@@ -152,6 +162,29 @@ mod oauth_snapshot_tests {
         let txt = std::fs::read_to_string(d.join(SNAPSHOT)).unwrap();
         assert_eq!(usage_from_snapshot(&txt, 1100).unwrap(), u); // antigo, mas melhor que nada
         assert_eq!(serde_json::from_str::<Value>(&txt).unwrap()["src"], "oauth");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn account_change_during_fetch_discards_the_old_usage() {
+        let d = std::env::temp_dir().join(format!("lq-claude-gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let store = Store::new(d.join("claude-auth.bin"), d.join(SNAPSHOT));
+        let claude = Claude::new(d.clone());
+        let u = Usage { provider: ProviderId::Claude, meters: vec![Meter { kind: MeterKind::FiveHour, used_pct: 65.0, resets_at: None, estimated: false }] };
+        assert_eq!(claude.fetch_with(&store, 1000, || Ok(u.clone())), Ok(u.clone()));
+        assert!(d.join(SNAPSHOT).exists());
+        // Snapshot vencido e logout no meio da consulta, com sucesso ou com erro: nada da conta antiga.
+        for result in [Ok(u.clone()), Err("Claude: HTTP 429".to_string())] {
+            store_oauth_snapshot(&d, &u, 1000).unwrap();
+            let r = claude.fetch_with(&store, 5000, || { store.logout(); result });
+            assert!(r.is_err());
+            assert!(!d.join(SNAPSHOT).exists());
+        }
+        // O snapshot do statusLine continua valendo.
+        write_snapshot(&d, r#"{"rate_limits":{"five_hour":{"used_percentage":10}}}"#, 1000).unwrap();
+        let r = claude.fetch_with(&store, 5000, || { store.logout(); Ok(u.clone()) }).unwrap();
+        assert_eq!(r.meter(MeterKind::FiveHour).unwrap().used_pct, 10.0);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -2,7 +2,7 @@
 //! agente aguardando resposta. O app só exibe o que `Notifier::update` devolve.
 use crate::alert::AlertEngine;
 use crate::config::AlertConfig;
-use crate::model::{AgentState, MeterKind, ProviderId, Usage};
+use crate::model::{AgentState, Meter, MeterKind, ProviderId, Usage};
 use std::collections::{HashMap, HashSet};
 
 /// Tempo parado (sem sinal de trabalho) antes de considerar a tarefa concluída.
@@ -16,8 +16,9 @@ const RESET_MIN_PREV_PCT: f32 = 50.0;
 pub enum Severity { Info, Warn, Crit }
 
 /// Barra de progresso opcional exibida no toast (ex.: uso do limite).
+/// `status` aparece abaixo da barra, à esquerda; `value`, à direita.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Progress { pub fraction: f32, pub title: String, pub status: String }
+pub struct Progress { pub fraction: f32, pub title: String, pub status: String, pub value: String }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notification { pub title: String, pub body: String, pub severity: Severity, pub progress: Option<Progress> }
@@ -57,6 +58,33 @@ fn capitalize(s: &str) -> String {
 
 fn meter_name(k: MeterKind) -> &'static str {
     match k { MeterKind::FiveHour => "limite de 5 horas", MeterKind::Weekly => "limite semanal", MeterKind::Monthly => "limite mensal", MeterKind::Claude => "cota semanal do Claude", MeterKind::Claude5h => "cota de 5 horas do Claude", MeterKind::Gemini => "cota semanal do Gemini" }
+}
+
+/// As cotas do Antigravity são femininas ("a cota"); os demais são limites ("o limite").
+fn is_quota(k: MeterKind) -> bool { matches!(k, MeterKind::Claude | MeterKind::Claude5h | MeterKind::Gemini) }
+
+/// Barra do medidor que disparou o aviso. Embaixo: uso de 5 horas à esquerda e semanal (ou mensal) à direita;
+/// sem esse par, o percentual à esquerda e o tempo até renovar (ou o que resta) à direita.
+fn progress_for(u: &Usage, m: &Meter, now: i64) -> Progress {
+    use MeterKind::*;
+    let pair = match m.kind {
+        FiveHour => u.meter(Weekly).or_else(|| u.meter(Monthly)).map(|l| (m, l)),
+        Weekly | Monthly => u.meter(FiveHour).map(|s| (s, m)),
+        Claude5h => u.meter(Claude).map(|l| (m, l)),
+        Claude => u.meter(Claude5h).map(|s| (s, m)),
+        Gemini => None,
+    };
+    let (status, value) = match pair {
+        Some((short, long)) => {
+            let tag = if long.kind == Monthly { "Mês" } else { "Semana" };
+            (format!("5h: {:.0}% usado", short.used_pct), format!("{tag}: {:.0}% usado", long.used_pct))
+        }
+        None => (format!("{:.0}% usado", m.used_pct), match m.resets_at {
+            Some(r) => format!("Renova em {}", fmt_duration(r - now)),
+            None => format!("Restam {:.0}%", m.remaining_pct()),
+        }),
+    };
+    Progress { fraction: m.used_pct / 100.0, title: capitalize(meter_name(m.kind)), status, value }
 }
 
 /// "1h 23m", "5m", "<1m".
@@ -101,24 +129,41 @@ impl Notifier {
             if first || shared_with_codex { continue; } // linha de base / duplicado
 
             if cfg.notify_reset && prev.is_some_and(|p| p >= RESET_MIN_PREV_PCT && m.used_pct <= p - RESET_DROP_PCT) {
+                let done = if is_quota(m.kind) { "renovada" } else { "renovado" };
+                // A janela curta renovou, mas a longa pode continuar esgotada.
+                let blocker = match m.kind {
+                    MeterKind::FiveHour => u.meter(MeterKind::Weekly).or_else(|| u.meter(MeterKind::Monthly)),
+                    MeterKind::Claude5h => u.meter(MeterKind::Claude),
+                    _ => None,
+                }.filter(|l| l.used_pct >= 99.5);
+                let body = match blocker {
+                    Some(l) => {
+                        let (the, spent) = if is_quota(l.kind) { ("a", "esgotada") } else { ("o", "esgotado") };
+                        format!("O uso voltou a {:.0}%, mas {the} {} continua {spent}.", m.used_pct, meter_name(l.kind))
+                    }
+                    None => format!("O uso voltou a {:.0}%. Pode trabalhar à vontade.", m.used_pct),
+                };
                 let mut n = Notification::new(
-                    format!("🔄 {}: {} renovado", provider_name(id), meter_name(m.kind)),
-                    format!("O uso voltou a {:.0}%. Pode trabalhar à vontade.", m.used_pct),
+                    format!("🔄 {}: {} {done}", provider_name(id), meter_name(m.kind)),
+                    body,
                     Severity::Info,
                 );
-                n.progress = Some(Progress { fraction: m.used_pct / 100.0, title: capitalize(meter_name(m.kind)), status: format!("{:.0}% usado", m.used_pct) });
+                n.progress = Some(progress_for(u, m, now));
                 out.push(n);
             }
             if let Some(t) = crossed {
                 let sev = severity_for(t);
                 let icon = if sev == Severity::Crit { "🚨" } else { "⚠️" };
-                let when = m.resets_at.map(|r| format!(" Renova em {}.", fmt_duration(r - now))).unwrap_or_default();
+                let progress = progress_for(u, m, now);
+                // Sem par de janelas a barra já mostra quando renova: o texto não repete.
+                let when = m.resets_at.filter(|_| !progress.value.starts_with("Renova")).map(|r| format!(" Renova em {}.", fmt_duration(r - now))).unwrap_or_default();
+                let of = if is_quota(m.kind) { "da" } else { "do" };
                 let mut n = Notification::new(
                     format!("{icon} {}: {} em {:.0}%", provider_name(id), meter_short(m.kind), m.used_pct),
-                    format!("Restam {:.0}% do {}.{when}", m.remaining_pct(), meter_name(m.kind)),
+                    format!("Restam {:.0}% {of} {}.{when}", m.remaining_pct(), meter_name(m.kind)),
                     sev,
                 );
-                n.progress = Some(Progress { fraction: m.used_pct / 100.0, title: capitalize(meter_name(m.kind)), status: format!("{:.0}% usado", m.used_pct) });
+                n.progress = Some(progress);
                 out.push(n);
             }
         }
@@ -172,7 +217,6 @@ fn same_meters(a: &Usage, b: &Usage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Meter;
 
     fn usage(id: ProviderId, five: f32, week: f32) -> Usage {
         let m = |kind, used_pct| Meter { kind, used_pct, resets_at: Some(10_000), estimated: false };
@@ -199,7 +243,7 @@ mod tests {
         assert_eq!(titles(&r), ["⚠️ Claude Code: 5h em 83%"]);
         assert_eq!(r[0].severity, Severity::Info);
         let p = r[0].progress.as_ref().unwrap();
-        assert!((p.fraction - 0.83).abs() < 0.001 && p.status == "83% usado" && p.title == "Limite de 5 horas");
+        assert!((p.fraction - 0.83).abs() < 0.001 && p.status == "5h: 83% usado" && p.value == "Semana: 1% usado" && p.title == "Limite de 5 horas");
         assert!(r[0].body.contains("Renova em 2h 45m"));
         assert!(n.update(&[snap(ProviderId::Claude, 85.0, AgentState::Idle)], &c, 200).is_empty());
         let r = n.update(&[snap(ProviderId::Claude, 96.0, AgentState::Idle)], &c, 300);
@@ -220,6 +264,82 @@ mod tests {
         let off = AlertConfig { notify_reset: false, ..Default::default() };
         n.update(&[snap(ProviderId::Codex, 92.0, AgentState::Idle)], &off, 40);
         assert!(n.update(&[snap(ProviderId::Codex, 3.0, AgentState::Idle)], &off, 50).is_empty());
+    }
+
+    /// Leva `id` de `from` a `to` (todos os medidores juntos) e devolve os avisos da segunda leitura.
+    fn change(id: ProviderId, meters: &[(MeterKind, f32, f32)], resets_at: Option<i64>) -> Vec<Notification> {
+        let mut n = Notifier::default();
+        let at = |second: bool| [Snap { id, activity: AgentState::Idle, usage: Some(Usage { provider: id, meters: meters.iter()
+            .map(|&(kind, from, to)| Meter { kind, used_pct: if second { to } else { from }, resets_at, estimated: false }).collect() }) }];
+        n.update(&at(false), &AlertConfig::default(), 0);
+        n.update(&at(true), &AlertConfig::default(), 100)
+    }
+
+    /// (título da barra, fração, texto da esquerda, texto da direita)
+    fn bar(n: &Notification) -> (&str, f32, &str, &str) {
+        let p = n.progress.as_ref().unwrap();
+        (&p.title, p.fraction, &p.status, &p.value)
+    }
+
+    #[test]
+    fn progress_pairs_five_hour_with_long_window() {
+        use MeterKind::*;
+        // aviso semanal: a barra é a semanal, mas os lados não trocam
+        let r = change(ProviderId::Claude, &[(FiveHour, 20.0, 20.0), (Weekly, 10.0, 90.0)], Some(10_000));
+        assert_eq!(bar(&r[0]), ("Limite semanal", 0.9, "5h: 20% usado", "Semana: 90% usado"));
+        let r = change(ProviderId::Codex, &[(FiveHour, 10.0, 80.0), (Monthly, 30.0, 30.0)], None);
+        assert_eq!(bar(&r[0]), ("Limite de 5 horas", 0.8, "5h: 80% usado", "Mês: 30% usado"));
+        // renovação usa o mesmo par
+        let r = change(ProviderId::Codex, &[(FiveHour, 40.0, 40.0), (Weekly, 92.0, 2.0)], None);
+        assert_eq!(bar(&r[0]), ("Limite semanal", 0.02, "5h: 40% usado", "Semana: 2% usado"));
+    }
+
+    #[test]
+    fn progress_with_single_meter_shows_reset_or_remaining() {
+        use MeterKind::*;
+        let r = change(ProviderId::Cursor, &[(Monthly, 10.0, 80.0)], Some(10_000));
+        assert_eq!(bar(&r[0]), ("Limite mensal", 0.8, "80% usado", "Renova em 2h 45m"));
+        let r = change(ProviderId::Cursor, &[(Monthly, 10.0, 80.0)], None);
+        assert_eq!(bar(&r[0]), ("Limite mensal", 0.8, "80% usado", "Restam 20%"));
+        let r = change(ProviderId::Codex, &[(FiveHour, 90.0, 0.0)], None);
+        assert_eq!(bar(&r[0]), ("Limite de 5 horas", 0.0, "0% usado", "Restam 100%"));
+    }
+
+    #[test]
+    fn antigravity_pairs_claude_quotas_and_leaves_gemini_alone() {
+        use MeterKind::*;
+        let all = |g, c, c5| [(Gemini, 10.0, g), (Claude, 10.0, c), (Claude5h, 10.0, c5)];
+        let r = change(ProviderId::Antigravity, &all(10.0, 10.0, 80.0), Some(10_000));
+        assert_eq!(bar(&r[0]), ("Cota de 5 horas do Claude", 0.8, "5h: 80% usado", "Semana: 10% usado"));
+        assert!(r[0].body.starts_with("Restam 20% da cota de 5 horas do Claude."));
+        let r = change(ProviderId::Antigravity, &all(10.0, 90.0, 10.0), Some(10_000));
+        assert_eq!(bar(&r[0]), ("Cota semanal do Claude", 0.9, "5h: 10% usado", "Semana: 90% usado"));
+        let r = change(ProviderId::Antigravity, &all(80.0, 10.0, 10.0), Some(10_000));
+        assert_eq!(bar(&r[0]), ("Cota semanal do Gemini", 0.8, "80% usado", "Renova em 2h 45m"));
+        assert!(r[0].body.starts_with("Restam 20% da cota semanal do Gemini."));
+        let r = change(ProviderId::Antigravity, &[(Claude, 90.0, 5.0)], None);
+        assert_eq!(r[0].title, "🔄 Antigravity: cota semanal do Claude renovada");
+        assert_eq!(bar(&r[0]), ("Cota semanal do Claude", 0.05, "5% usado", "Restam 95%"));
+    }
+
+    #[test]
+    fn reset_does_not_promise_use_while_the_long_window_is_spent() {
+        use MeterKind::*;
+        let r = change(ProviderId::Codex, &[(FiveHour, 90.0, 0.0), (Weekly, 100.0, 100.0)], None);
+        assert_eq!(r[0].body, "O uso voltou a 0%, mas o limite semanal continua esgotado.");
+        let r = change(ProviderId::Antigravity, &[(Claude5h, 90.0, 0.0), (Claude, 100.0, 100.0)], None);
+        assert_eq!(r[0].body, "O uso voltou a 0%, mas a cota semanal do Claude continua esgotada.");
+        let r = change(ProviderId::Codex, &[(FiveHour, 90.0, 0.0), (Weekly, 50.0, 50.0)], None);
+        assert!(r[0].body.ends_with("Pode trabalhar à vontade."));
+    }
+
+    #[test]
+    fn reset_time_appears_once() {
+        use MeterKind::*;
+        let r = change(ProviderId::Codex, &[(Monthly, 10.0, 80.0)], Some(10_000));
+        assert!(!r[0].body.contains("Renova") && r[0].progress.as_ref().unwrap().value.starts_with("Renova"));
+        let r = change(ProviderId::Codex, &[(FiveHour, 10.0, 80.0), (Weekly, 10.0, 10.0)], Some(10_000));
+        assert!(r[0].body.contains("Renova em"));
     }
 
     #[test]

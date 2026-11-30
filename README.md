@@ -80,7 +80,7 @@ Para scripts: `LineQuota-Setup.exe` abre a janela; o programa instalado aceita
 | Memória em uso | **~26 MB** (set de trabalho, até ~34 MB depois de uso), 7 MB privados; estável, sem vazamento de memória, handles ou objetos GDI |
 | CPU parado | **~1%** de um núcleo (leitura local a cada 2 s; rede em outra thread) |
 | Hooks | **~60 ms** por chamada (Claude Code, Cursor e Antigravity), sem abrir janela |
-| Código | **~6 mil linhas** de Rust em 6 crates, **128 testes** automatizados |
+| Código | **~6 mil linhas** de Rust em 6 crates, **155 testes** automatizados |
 | Dependências nativas | Win32 puro (GDI, sem frameworks de interface) |
 | Chamadas de rede | Só `api.anthropic.com` (uso do Claude), `chatgpt.com` (uso do Codex) e `cursor.com` (uso do Cursor, só se você colar o cookie); o Antigravity é lido só localmente (`127.0.0.1`); sem telemetria |
 
@@ -121,7 +121,7 @@ Cada crate faz uma coisa: `core` (modelos, config e alertas), `activity` (hooks 
 
 ## Testes e verificações
 
-Antes de cada versão: `cargo test --workspace` (**128 testes**), `cargo clippy --workspace --all-targets -- -D warnings` e uma bateria manual no programa real.
+Antes de cada versão: `cargo test --workspace` (**155 testes**), `cargo clippy --workspace --all-targets -- -D warnings` e uma bateria manual no programa real.
 
 - **Entradas hostis:** os hooks recebem nomes de sessão com caminho (`../../x`), textos de 200 mil caracteres, JSON de tipo errado, lixo binário e 30 MB de entrada. Nada sai da pasta de atividade, os arquivos gravados ficam pequenos (textos cortados) e a leitura da entrada é limitada a 4 MiB.
 - **Fuzz dos leitores:** todo leitor de resposta ou credencial (Claude, Codex, Cursor, Antigravity, cookie, login) é alimentado com amostras truncadas, com bytes trocados e com lixo aleatório; o `config.toml` também. Pode recusar, nunca trava.
