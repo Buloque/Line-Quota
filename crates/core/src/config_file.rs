@@ -17,7 +17,9 @@ pub enum SaveError {
 
 impl std::fmt::Display for SaveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { SaveError::Changed(e) | SaveError::Io(e) => f.write_str(e) }
+        match self {
+            SaveError::Changed(e) | SaveError::Io(e) => f.write_str(e),
+        }
     }
 }
 
@@ -28,15 +30,23 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
-    pub fn new(path: PathBuf) -> Self { Self { path, known: Mutex::new(None) } }
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            known: Mutex::new(None),
+        }
+    }
 
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     /// `Ok(None)`: o arquivo não existe. `Err`: existe e não pôde ser lido (fica intocado).
     pub fn load(&self) -> Result<Option<Config>, String> {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
         // Numa falha, `known` fica como estava: `save` só grava se o disco voltar a ser aquele conteúdo.
-        let Some(bytes) = read(&self.path).map_err(|e| format!("não foi possível abrir: {e}"))? else {
+        let Some(bytes) = read(&self.path).map_err(|e| format!("não foi possível abrir: {e}"))?
+        else {
             *known = None;
             return Ok(None);
         };
@@ -49,14 +59,18 @@ impl ConfigFile {
     /// conteúdo que o app não conhece.
     pub fn save(&self, config: &Config) -> Result<(), SaveError> {
         let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        let disk = read(&self.path).map_err(|e| SaveError::Io(format!("não foi possível abrir: {e}")))?;
+        let disk =
+            read(&self.path).map_err(|e| SaveError::Io(format!("não foi possível abrir: {e}")))?;
         // Arquivo apagado ou primeira execução: não há o que perder.
         if let Some(bytes) = disk.filter(|b| known.as_ref() != Some(b)) {
-            let why = parse(&bytes).err().unwrap_or_else(|| "o arquivo foi alterado fora do app".into());
+            let why = parse(&bytes)
+                .err()
+                .unwrap_or_else(|| "o arquivo foi alterado fora do app".into());
             return Err(SaveError::Changed(why));
         }
         let text = config.to_toml().into_bytes();
-        write_atomic(&self.path, &text).map_err(|e| SaveError::Io(format!("não foi possível gravar: {e}")))?;
+        write_atomic(&self.path, &text)
+            .map_err(|e| SaveError::Io(format!("não foi possível gravar: {e}")))?;
         *known = Some(text);
         Ok(())
     }
@@ -72,29 +86,38 @@ fn read(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 fn parse(bytes: &[u8]) -> Result<Config, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "o arquivo não está em UTF-8: salve-o como UTF-8".to_string())?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "o arquivo não está em UTF-8: salve-o como UTF-8".to_string())?;
     Config::from_toml(text).map_err(|e| e.to_string())
 }
 
 fn write_atomic(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let target = link_target(path)?;
-    if let Some(dir) = target.parent() { std::fs::create_dir_all(dir)?; }
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let tmp = target.with_extension("toml.tmp");
     // `sync_all` antes da troca: numa queda de energia, o nome novo não aponta para um arquivo vazio.
     std::fs::File::create(&tmp)
         .and_then(|mut f| f.write_all(text).and_then(|_| f.sync_all()))
         .and_then(|_| rename_retrying(&tmp, &target))
-        .inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 /// Atalho simbólico (config sincronizada em outra pasta): grava no destino, sem desfazer o atalho.
 fn link_target(path: &Path) -> std::io::Result<PathBuf> {
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return Ok(path.to_path_buf()); }
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Ok(path.to_path_buf());
+    }
     match std::fs::canonicalize(path) {
         // Destino ainda não existe: resolve o atalho à mão (relativo à pasta dele).
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let to = std::fs::read_link(path)?;
-            Ok(path.parent().map_or_else(|| to.clone(), |dir| dir.join(&to)))
+            Ok(path
+                .parent()
+                .map_or_else(|| to.clone(), |dir| dir.join(&to)))
         }
         r => r,
     }
@@ -105,7 +128,9 @@ fn link_target(path: &Path) -> std::io::Result<PathBuf> {
 fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
     for _ in 0..10 {
         match std::fs::rename(from, to) {
-            Err(e) if e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => std::thread::sleep(Duration::from_millis(30)),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(32) => {
+                std::thread::sleep(Duration::from_millis(30))
+            }
             r => return r,
         }
     }
@@ -125,10 +150,14 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             Self(d)
         }
-        fn file(&self) -> ConfigFile { ConfigFile::new(self.0.join("config.toml")) }
+        fn file(&self) -> ConfigFile {
+            ConfigFile::new(self.0.join("config.toml"))
+        }
     }
     impl Drop for Dir {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn changed() -> Config {
@@ -137,7 +166,9 @@ mod tests {
         c
     }
 
-    fn refused(r: Result<(), SaveError>) -> bool { matches!(r, Err(SaveError::Changed(_))) }
+    fn refused(r: Result<(), SaveError>) -> bool {
+        matches!(r, Err(SaveError::Changed(_)))
+    }
 
     #[test]
     fn missing_file_is_created_with_its_folder() {
@@ -160,7 +191,10 @@ mod tests {
 
     #[test]
     fn unreadable_files_are_never_overwritten() {
-        let utf16: Vec<u8> = "\u{feff}[ui]\nmonitor = 2\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let utf16: Vec<u8> = "\u{feff}[ui]\nmonitor = 2\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let cases: [(&str, &[u8]); 4] = [
             ("typo", b"[ui]\nmonitor = 2\ndisplay = \"numbr\"\n"),
             ("syntax", b"[ui\nmonitor = 2\n"),
@@ -196,7 +230,10 @@ mod tests {
         let d = Dir::new("outside");
         let f = d.file();
         f.save(&changed()).unwrap();
-        for edit in ["# meu comentário\n[ui]\nmonitor = 7\n", "[ui]\nmonitor = \n"] {
+        for edit in [
+            "# meu comentário\n[ui]\nmonitor = 7\n",
+            "[ui]\nmonitor = \n",
+        ] {
             std::fs::write(f.path(), edit).unwrap();
             assert!(refused(f.save(&changed())), "{edit}");
             assert_eq!(std::fs::read_to_string(f.path()).unwrap(), edit);
@@ -228,7 +265,11 @@ mod tests {
     #[cfg(windows)]
     fn hold(path: &Path, share: u32) -> std::fs::File {
         use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().read(true).share_mode(share).open(path).unwrap()
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(path)
+            .unwrap()
     }
 
     #[cfg(windows)]
@@ -244,7 +285,10 @@ mod tests {
         f.save(&changed()).unwrap();
         // Compartilha leitura e escrita, mas não a troca: some em instantes.
         let reader = hold(f.path(), 1 | 2);
-        let release = std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(80)); drop(reader); });
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            drop(reader);
+        });
         f.save(&Config::default()).unwrap();
         release.join().unwrap();
     }

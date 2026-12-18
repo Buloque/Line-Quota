@@ -12,7 +12,13 @@ pub enum ProviderId {
 
 impl ProviderId {
     /// Todos os provedores, na ordem padrão da barra.
-    pub const ALL: [ProviderId; 5] = [ProviderId::Claude, ProviderId::Codex, ProviderId::OpenCode, ProviderId::Cursor, ProviderId::Antigravity];
+    pub const ALL: [ProviderId; 5] = [
+        ProviderId::Claude,
+        ProviderId::Codex,
+        ProviderId::OpenCode,
+        ProviderId::Cursor,
+        ProviderId::Antigravity,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -106,11 +112,18 @@ pub struct TtlCache<T> {
 }
 
 impl<T: Clone> TtlCache<T> {
-    pub fn new(ttl_secs: u64) -> Self { Self { ttl_secs, slot: std::sync::Mutex::new(None) } }
+    pub fn new(ttl_secs: u64) -> Self {
+        Self {
+            ttl_secs,
+            slot: std::sync::Mutex::new(None),
+        }
+    }
     pub fn get_or(&self, f: impl FnOnce() -> T) -> T {
         let mut s = self.slot.lock().unwrap();
         if let Some((t, v)) = s.as_ref() {
-            if t.elapsed().as_secs() < self.ttl_secs { return v.clone(); }
+            if t.elapsed().as_secs() < self.ttl_secs {
+                return v.clone();
+            }
         }
         let v = f();
         *s = Some((std::time::Instant::now(), v.clone()));
@@ -121,10 +134,18 @@ impl<T: Clone> TtlCache<T> {
 /// Nome curto do projeto a partir da pasta de trabalho; `None` se for a pasta do usuário (chat avulso).
 pub fn project_from_dir(dir: &str) -> Option<String> {
     let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).unwrap_or_default();
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
     let d = norm(dir);
-    if d.is_empty() || (!home.is_empty() && d == norm(&home)) { return None; }
-    dir.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).map(str::to_string)
+    if d.is_empty() || (!home.is_empty() && d == norm(&home)) {
+        return None;
+    }
+    dir.trim_end_matches(['\\', '/'])
+        .rsplit(['\\', '/'])
+        .next()
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(test)]
@@ -133,8 +154,13 @@ mod project_tests {
 
     #[test]
     fn project_name_from_dir() {
-        assert_eq!(project_from_dir("C:\\a\\Meu App\\").as_deref(), Some("Meu App"));
+        assert_eq!(
+            project_from_dir("C:\\a\\Meu App\\").as_deref(),
+            Some("Meu App")
+        );
         assert_eq!(project_from_dir("").as_deref(), None);
-        if let Ok(h) = std::env::var("USERPROFILE") { assert_eq!(project_from_dir(&h), None); }
+        if let Ok(h) = std::env::var("USERPROFILE") {
+            assert_eq!(project_from_dir(&h), None);
+        }
     }
 }

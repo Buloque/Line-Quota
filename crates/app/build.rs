@@ -11,7 +11,8 @@ fn main() {
         res.set("LegalCopyright", "MIT License");
         res.set("InternalName", "line-quota");
         res.set("OriginalFilename", "line-quota.exe");
-        res.compile().expect("falha ao compilar os recursos do Windows (rc.exe)");
+        res.compile()
+            .expect("falha ao compilar os recursos do Windows (rc.exe)");
     }
     println!("cargo:rerun-if-changed=../../assets/icon.ico");
     println!("cargo:rerun-if-changed=app.manifest");

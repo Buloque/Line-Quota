@@ -9,12 +9,22 @@ pub struct AlertEngine {
 
 impl AlertEngine {
     /// Retorna o limiar recém-cruzado (o mais alto), se houver.
-    pub fn check(&mut self, p: ProviderId, k: MeterKind, used_pct: f32, thresholds: &[f32]) -> Option<f32> {
+    pub fn check(
+        &mut self,
+        p: ProviderId,
+        k: MeterKind,
+        used_pct: f32,
+        thresholds: &[f32],
+    ) -> Option<f32> {
         let crossed = thresholds.iter().filter(|t| used_pct >= **t).count();
         let slot = self.fired.entry((p, k)).or_insert(0);
         let prev = *slot;
         *slot = crossed; // cai se o uso caiu (reset) => rearma
-        if crossed > prev { Some(thresholds[crossed - 1]) } else { None }
+        if crossed > prev {
+            Some(thresholds[crossed - 1])
+        } else {
+            None
+        }
     }
 }
 

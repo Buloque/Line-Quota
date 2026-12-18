@@ -8,18 +8,35 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// "0.10.2" -> (0, 10, 2); partes ausentes ou inválidas valem 0.
 fn parse_version(v: &str) -> (u32, u32, u32) {
-    let mut it = v.trim().trim_start_matches('v').split('.').map(|p| p.trim().parse::<u32>().unwrap_or(0));
-    (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
+    let mut it = v
+        .trim()
+        .trim_start_matches('v')
+        .split('.')
+        .map(|p| p.trim().parse::<u32>().unwrap_or(0));
+    (
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+        it.next().unwrap_or(0),
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Plan { Fresh, Update { from: String }, Reinstall, Downgrade { from: String } }
+enum Plan {
+    Fresh,
+    Update { from: String },
+    Reinstall,
+    Downgrade { from: String },
+}
 
 fn plan(installed: Option<&str>, new: &str) -> Plan {
     match installed {
         None => Plan::Fresh,
-        Some(old) if parse_version(old) < parse_version(new) => Plan::Update { from: old.to_string() },
-        Some(old) if parse_version(old) > parse_version(new) => Plan::Downgrade { from: old.to_string() },
+        Some(old) if parse_version(old) < parse_version(new) => Plan::Update {
+            from: old.to_string(),
+        },
+        Some(old) if parse_version(old) > parse_version(new) => Plan::Downgrade {
+            from: old.to_string(),
+        },
         Some(_) => Plan::Reinstall,
     }
 }
@@ -38,9 +55,19 @@ mod tests {
     #[test]
     fn plan_from_installed_version() {
         assert_eq!(plan(None, "0.2.0"), Plan::Fresh);
-        assert_eq!(plan(Some("0.1.0"), "0.2.0"), Plan::Update { from: "0.1.0".into() });
+        assert_eq!(
+            plan(Some("0.1.0"), "0.2.0"),
+            Plan::Update {
+                from: "0.1.0".into()
+            }
+        );
         assert_eq!(plan(Some("0.2.0"), "0.2.0"), Plan::Reinstall);
-        assert_eq!(plan(Some("0.3.0"), "0.2.0"), Plan::Downgrade { from: "0.3.0".into() });
+        assert_eq!(
+            plan(Some("0.3.0"), "0.2.0"),
+            Plan::Downgrade {
+                from: "0.3.0".into()
+            }
+        );
     }
 }
 
@@ -48,7 +75,11 @@ mod tests {
 mod gui;
 
 #[cfg(windows)]
-fn main() { gui::run(); }
+fn main() {
+    gui::run();
+}
 
 #[cfg(not(windows))]
-fn main() { eprintln!("O instalador do Line Quota é só para Windows."); }
+fn main() {
+    eprintln!("O instalador do Line Quota é só para Windows.");
+}

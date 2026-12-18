@@ -16,24 +16,45 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 static STORE: Mutex<()> = Mutex::new(());
 
 /// Muda a cada gravação/remoção; quem guarda cache de uso o descarta quando muda.
-pub fn generation() -> u32 { GENERATION.load(Ordering::Relaxed) }
+pub fn generation() -> u32 {
+    GENERATION.load(Ordering::Acquire)
+}
 
 fn store_path() -> PathBuf {
-    PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("LineQuota").join("cursor-auth.bin")
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_default())
+        .join("LineQuota")
+        .join("cursor-auth.bin")
 }
 
 /// Extrai o valor do cookie do que foi colado: aceita só o valor, `Nome=valor`, ou uma linha inteira de
 /// cookies (`a=b; WorkosCursorSessionToken=valor; c=d`), com ou sem o prefixo `Cookie:`.
 pub fn parse_cookie(pasted: &str) -> Result<String, String> {
-    let s = pasted.trim().trim_start_matches("Cookie:").trim_start_matches("cookie:").trim();
-    let value = match s.split(';').map(str::trim).find_map(|p| p.strip_prefix(&format!("{COOKIE_NAME}="))) {
+    let s = pasted
+        .trim()
+        .trim_start_matches("Cookie:")
+        .trim_start_matches("cookie:")
+        .trim();
+    let value = match s
+        .split(';')
+        .map(str::trim)
+        .find_map(|p| p.strip_prefix(&format!("{COOKIE_NAME}=")))
+    {
         Some(v) => v,
         None if !s.contains('=') && !s.contains(';') => s, // só o valor
-        None => return Err(format!("Não encontrei o cookie {COOKIE_NAME} no texto copiado.")),
-    }.trim().trim_matches('"');
+        None => {
+            return Err(format!(
+                "Não encontrei o cookie {COOKIE_NAME} no texto copiado."
+            ))
+        }
+    }
+    .trim()
+    .trim_matches('"');
     let ok = |c: char| c.is_ascii_alphanumeric() || "-_.~%:+/=".contains(c);
     if value.len() < MIN_LEN || value.len() > MAX_LEN || !value.chars().all(ok) {
-        return Err("O texto copiado não parece o cookie do Cursor (valor do WorkosCursorSessionToken).".into());
+        return Err(
+            "O texto copiado não parece o cookie do Cursor (valor do WorkosCursorSessionToken)."
+                .into(),
+        );
     }
     Ok(value.to_string())
 }
@@ -49,11 +70,18 @@ pub fn save(pasted: &str) -> Result<(), String> {
     let value = parse_cookie(pasted)?;
     let _g = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let p = store_path();
-    if let Some(d) = p.parent() { std::fs::create_dir_all(d).map_err(|e| e.to_string())?; }
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
     let enc = secure::protect(value.as_bytes())?;
     let tmp = p.with_extension("bin.tmp");
-    std::fs::write(&tmp, enc).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| { let _ = std::fs::remove_file(&tmp); e.to_string() })?;
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    std::fs::write(&tmp, enc)
+        .and_then(|_| std::fs::rename(&tmp, &p))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     Ok(())
 }
 
@@ -66,10 +94,26 @@ pub fn load() -> Option<String> {
 pub fn clear() {
     let _g = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::remove_file(store_path());
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-pub fn connected() -> bool { store_path().is_file() }
+pub fn clear_with_cookie(cookie: &str) {
+    let _g = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = store_path();
+    let matches = std::fs::read(&path)
+        .ok()
+        .and_then(|enc| secure::unprotect(&enc).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .is_some_and(|saved| saved == cookie);
+    if matches {
+        let _ = std::fs::remove_file(path);
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+pub fn connected() -> bool {
+    store_path().is_file()
+}
 
 #[cfg(test)]
 mod tests {
@@ -80,11 +124,25 @@ mod tests {
         let good = "user_01ABCDEFGHIJKLMNOP%3A%3AeyJhbGciOi.payload.sig";
         assert!(parse_cookie(good).is_ok());
         let long = "A".repeat(5000);
-        for bad in ["abc\r\nX-Evil: 1", "user_01ABCDEFGHIJKLMNOP%3A%3Aey\nJh", "a b c d e f g h i j k l m n o p", "x;y;z", "Cookie: other=1", "\"\"", "",
-                    "WorkosCursorSessionToken=short", long.as_str(), "user\u{0}01ABCDEFGHIJKLMNOP%3A%3Aeyabc", "<script>alert(1)</script>aaaaaaaaaaaa"] {
+        for bad in [
+            "abc\r\nX-Evil: 1",
+            "user_01ABCDEFGHIJKLMNOP%3A%3Aey\nJh",
+            "a b c d e f g h i j k l m n o p",
+            "x;y;z",
+            "Cookie: other=1",
+            "\"\"",
+            "",
+            "WorkosCursorSessionToken=short",
+            long.as_str(),
+            "user\u{0}01ABCDEFGHIJKLMNOP%3A%3Aeyabc",
+            "<script>alert(1)</script>aaaaaaaaaaaa",
+        ] {
             assert!(!looks_like_session(bad), "aceitou: {bad:?}");
         }
-        assert_eq!(parse_cookie(&format!("a=b; WorkosCursorSessionToken={good}; c=d")).unwrap(), good);
+        assert_eq!(
+            parse_cookie(&format!("a=b; WorkosCursorSessionToken={good}; c=d")).unwrap(),
+            good
+        );
     }
 
     use super::*;
@@ -94,9 +152,18 @@ mod tests {
     #[test]
     fn accepts_value_name_value_and_full_cookie_lines() {
         assert_eq!(parse_cookie(V).unwrap(), V);
-        assert_eq!(parse_cookie(&format!("  WorkosCursorSessionToken={V}\n")).unwrap(), V);
-        assert_eq!(parse_cookie(&format!("Cookie: a=b; WorkosCursorSessionToken={V}; c=d")).unwrap(), V);
-        assert_eq!(parse_cookie(&format!("WorkosCursorSessionToken=\"{V}\"")).unwrap(), V);
+        assert_eq!(
+            parse_cookie(&format!("  WorkosCursorSessionToken={V}\n")).unwrap(),
+            V
+        );
+        assert_eq!(
+            parse_cookie(&format!("Cookie: a=b; WorkosCursorSessionToken={V}; c=d")).unwrap(),
+            V
+        );
+        assert_eq!(
+            parse_cookie(&format!("WorkosCursorSessionToken=\"{V}\"")).unwrap(),
+            V
+        );
     }
 
     #[test]

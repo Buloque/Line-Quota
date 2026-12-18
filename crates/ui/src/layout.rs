@@ -2,12 +2,23 @@
 use lq_core::config::Anchor;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Rect { pub l: i32, pub t: i32, pub r: i32, pub b: i32 }
+pub struct Rect {
+    pub l: i32,
+    pub t: i32,
+    pub r: i32,
+    pub b: i32,
+}
 
 impl Rect {
-    pub fn new(l: i32, t: i32, r: i32, b: i32) -> Self { Self { l, t, r, b } }
-    pub fn w(&self) -> i32 { self.r - self.l }
-    pub fn h(&self) -> i32 { self.b - self.t }
+    pub fn new(l: i32, t: i32, r: i32, b: i32) -> Self {
+        Self { l, t, r, b }
+    }
+    pub fn w(&self) -> i32 {
+        self.r - self.l
+    }
+    pub fn h(&self) -> i32 {
+        self.b - self.t
+    }
     fn contains_loosely(&self, o: &Rect) -> bool {
         o.l >= self.l - 2 && o.r <= self.r + 2 && o.t >= self.t - 2 && o.b <= self.b + 2
     }
@@ -16,7 +27,15 @@ impl Rect {
 /// Posiciona o tile na barra. Funciona com barra embaixo, no topo (inclusive compacta),
 /// à esquerda ou à direita. `fallback_gap` é a reserva do lado do relógio/bandeja quando a
 /// geometria da bandeja não é confiável (ou não existe, como em monitores secundários).
-pub fn place_tile(taskbar: Rect, tray: Option<Rect>, w: i32, h: i32, anchor: Anchor, gap: i32, fallback_gap: i32) -> Rect {
+pub fn place_tile(
+    taskbar: Rect,
+    tray: Option<Rect>,
+    w: i32,
+    h: i32,
+    anchor: Anchor,
+    gap: i32,
+    fallback_gap: i32,
+) -> Rect {
     let tray = tray.filter(|t| t.w() > 0 && t.h() > 0 && taskbar.contains_loosely(t));
     if taskbar.w() >= taskbar.h() {
         let (w, h) = (w.min(taskbar.w()), h.min(taskbar.h()));
@@ -45,7 +64,15 @@ pub fn place_tile(taskbar: Rect, tray: Option<Rect>, w: i32, h: i32, anchor: Anc
 
 /// Posição livre, mas presa ao eixo da barra: `offset` é a distância desde o início da barra
 /// (x em barras horizontais, y em verticais). Limitada para não sair da barra nem cobrir a bandeja.
-pub fn place_on_bar(taskbar: Rect, tray: Option<Rect>, w: i32, h: i32, offset: i32, gap: i32, fallback_gap: i32) -> Rect {
+pub fn place_on_bar(
+    taskbar: Rect,
+    tray: Option<Rect>,
+    w: i32,
+    h: i32,
+    offset: i32,
+    gap: i32,
+    fallback_gap: i32,
+) -> Rect {
     let tray = tray.filter(|t| t.w() > 0 && t.h() > 0 && taskbar.contains_loosely(t));
     let (w, h) = (w.min(taskbar.w()), h.min(taskbar.h()));
     if taskbar.w() >= taskbar.h() {
@@ -63,7 +90,11 @@ pub fn place_on_bar(taskbar: Rect, tray: Option<Rect>, w: i32, h: i32, offset: i
 
 /// Inverso de `place_on_bar`: distância do widget desde o início da barra, no eixo dela.
 pub fn offset_of(taskbar: Rect, r: Rect) -> i32 {
-    if taskbar.w() >= taskbar.h() { r.l - taskbar.l } else { r.t - taskbar.t }
+    if taskbar.w() >= taskbar.h() {
+        r.l - taskbar.l
+    } else {
+        r.t - taskbar.t
+    }
 }
 
 #[cfg(test)]
@@ -75,7 +106,10 @@ mod tests {
     fn bottom_taskbar_left_of_tray() {
         let tb = Rect::new(0, 1032, 1920, 1080);
         let tray = Rect::new(1600, 1032, 1920, 1080);
-        assert_eq!(place_tile(tb, Some(tray), 200, 40, BesideTray, 4, 160), Rect::new(1396, 1036, 1596, 1076));
+        assert_eq!(
+            place_tile(tb, Some(tray), 200, 40, BesideTray, 4, 160),
+            Rect::new(1396, 1036, 1596, 1076)
+        );
     }
 
     #[test]
@@ -89,7 +123,10 @@ mod tests {
     #[test]
     fn invalid_tray_uses_fallback() {
         let tb = Rect::new(0, 0, 1920, 40);
-        assert_eq!(place_tile(tb, Some(Rect::new(0, 0, 0, 0)), 100, 30, BesideTray, 4, 160).r, 1760);
+        assert_eq!(
+            place_tile(tb, Some(Rect::new(0, 0, 0, 0)), 100, 30, BesideTray, 4, 160).r,
+            1760
+        );
         assert_eq!(place_tile(tb, None, 100, 30, BesideTray, 4, 160).r, 1760); // monitor secundário
     }
 
@@ -97,8 +134,14 @@ mod tests {
     fn start_and_center_anchors() {
         let tb = Rect::new(0, 0, 1920, 40);
         let tray = Rect::new(1700, 0, 1920, 40);
-        assert_eq!(place_tile(tb, Some(tray), 100, 30, TaskbarStart, 4, 160).l, 4);
-        assert_eq!(place_tile(tb, Some(tray), 100, 30, TaskbarCenter, 4, 160).l, 910);
+        assert_eq!(
+            place_tile(tb, Some(tray), 100, 30, TaskbarStart, 4, 160).l,
+            4
+        );
+        assert_eq!(
+            place_tile(tb, Some(tray), 100, 30, TaskbarCenter, 4, 160).l,
+            910
+        );
     }
 
     #[test]

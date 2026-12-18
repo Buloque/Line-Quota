@@ -14,4 +14,4 @@ ureq.workspace = true
 url = "2"
 # `bundled`: SQLite compilado junto, com versão fixa e sem DLL ou biblioteca externa no build.
 rusqlite = { version = "0.32", features = ["bundled"] }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading"] }

@@ -14,10 +14,16 @@ pub trait Account: Send + Sync {
     fn complete(&self, pasted: &str) -> Result<(), String>;
     fn logout(&self);
     /// Cursor: há um cookie de sessão salvo (para mostrar o limite do plano)?
-    fn cursor_connected(&self) -> bool { false }
+    fn cursor_connected(&self) -> bool {
+        false
+    }
     /// Cursor: guarda o cookie `WorkosCursorSessionToken` copiado do navegador.
-    fn cursor_set_cookie(&self, _pasted: &str) -> Result<(), String> { Err("Sem suporte".into()) }
+    fn cursor_set_cookie(&self, _pasted: &str) -> Result<(), String> {
+        Err("Sem suporte".into())
+    }
     fn cursor_clear(&self) {}
     /// O texto parece o cookie de sessão do Cursor?
-    fn cursor_looks_like_cookie(&self, _text: &str) -> bool { false }
+    fn cursor_looks_like_cookie(&self, _text: &str) -> bool {
+        false
+    }
 }

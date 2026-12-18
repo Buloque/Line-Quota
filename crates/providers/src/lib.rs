@@ -1,11 +1,11 @@
+pub mod antigravity;
 pub mod claude;
 pub mod claude_auth;
 pub mod claude_oauth;
 pub mod codex;
-pub mod opencode;
-pub mod antigravity;
 pub mod cursor;
 pub mod cursor_auth;
+pub mod opencode;
 pub mod pkce;
 pub mod secure;
 
@@ -13,7 +13,12 @@ pub mod secure;
 /// lixo aleatório. Podem recusar (Err), mas nunca entrar em pânico.
 #[cfg(test)]
 mod fuzz_tests {
-    fn rng(seed: &mut u64) -> u64 { *seed ^= *seed << 13; *seed ^= *seed >> 7; *seed ^= *seed << 17; *seed }
+    fn rng(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
 
     #[test]
     fn parsers_never_panic_on_mutated_input() {
@@ -49,9 +54,18 @@ mod fuzz_tests {
                 for _ in 0..(1 + rng(&mut seed) % 4) {
                     let i = (rng(&mut seed) as usize) % m.len().max(1);
                     match rng(&mut seed) % 3 {
-                        0 => { if !m.is_empty() { m[i] = rng(&mut seed) as u8; } }
+                        0 => {
+                            if !m.is_empty() {
+                                m[i] = rng(&mut seed) as u8;
+                            }
+                        }
                         1 => m.truncate(i),
-                        _ => { let c = b"{}[]\":,0-9eE.nul"[(rng(&mut seed) % 16) as usize]; if i <= m.len() { m.insert(i, c); } }
+                        _ => {
+                            let c = b"{}[]\":,0-9eE.nul"[(rng(&mut seed) % 16) as usize];
+                            if i <= m.len() {
+                                m.insert(i, c);
+                            }
+                        }
                     }
                 }
                 run(&String::from_utf8_lossy(&m));

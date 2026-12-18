@@ -5,14 +5,18 @@ use std::path::PathBuf;
 fn main() {
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-    let payload = std::env::var("LQ_PAYLOAD").map(PathBuf::from)
+    let payload = std::env::var("LQ_PAYLOAD")
+        .map(PathBuf::from)
         .unwrap_or_else(|_| manifest.join("../../target/release/line-quota.exe"));
     let dest = out.join("payload.bin");
     match std::fs::copy(&payload, &dest) {
         Ok(_) => {}
         Err(_) => {
             // Sem o app compilado (ex.: `cargo check`/`cargo test`): instalador vazio, que avisa ao abrir.
-            println!("cargo:warning=line-quota.exe não encontrado em {}; instalador sem pacote", payload.display());
+            println!(
+                "cargo:warning=line-quota.exe não encontrado em {}; instalador sem pacote",
+                payload.display()
+            );
             std::fs::write(&dest, []).unwrap();
         }
     }
@@ -31,6 +35,7 @@ fn main() {
         res.set("LegalCopyright", "MIT License");
         res.set("InternalName", "LineQuota-Setup");
         res.set("OriginalFilename", "LineQuota-Setup.exe");
-        res.compile().expect("falha ao compilar os recursos do Windows (rc.exe)");
+        res.compile()
+            .expect("falha ao compilar os recursos do Windows (rc.exe)");
     }
 }

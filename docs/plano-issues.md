@@ -135,6 +135,51 @@ Correção (P): criar o arquivo só em `NotFound`; não gravar por cima de arqui
 
 - O app e o instalador não foram executados.
 - Nenhum turno real do OpenCode; o Antigravity estava fechado.
-- O CI só se comprova com push no GitHub.
-- #5, #9 e #10 precisam de teste com dois monitores; #9 não foi testado com Win+D ou menu Iniciar abertos.
+- O CI remoto só se comprova com push no GitHub. A checagem MSRV local `cargo +1.88.0 check --workspace --all-targets --locked` passou em 18/12/2026.
+- #5 e #10 precisam de teste com dois monitores; #9 não foi testado com Win+D ou menu Iniciar abertos.
+- #12/#13 dependem de inspeção visual em tamanho real, DPI e fontes usados pelo usuário.
 - Para #7 e #16 foram lidos, sem alterar, horários e status do banco do OpenCode, horários das sessões do Codex e os `hub_*.json`.
+
+## Auditoria de implementação — 18/12/2026
+
+Esta seção registra o estado do código local revisado após as correções, não o estado do GitHub. O inventário de issues continua sendo a fotografia de 30/11/2026; sem acesso confirmado ao GitHub não afirmo que a lista de issues abertos ainda seja a mesma.
+
+### Correções objetivas cobertas localmente
+
+- **#6:** pares de alertas para limites de 5 h/semanal ou mensal; Antigravity identifica as cotas Claude; teste de notificação sem parear falsamente 5 h com semana/mês.
+- **#8:** cadeado só para cotas semanais/menais selecionadas, incluindo as cotas esgotadas do Antigravity; limiar acompanha o arredondamento percentual exibido.
+- **#9 (tentativa, precisa de validação):** opção persistente de ocultar em tela cheia; detecção usa o monitor selecionado e janela cobrindo monitor/barra, e exclui janela do widget e superfícies comuns do shell. Testar OpenCode fullscreen, Win+D, menu Iniciar e outras telas é obrigatório antes de considerar resolvido.
+- **#16:** seleção do daemon Antigravity tenta arquivos por modificação mais recente e verifica que o PID pertence a `antigravity.exe` antes de usar a porta/token.
+- **#15:** geração de login/logout sincronizada e descarte do snapshot OAuth da conta anterior; leitura do snapshot verifica geração antes de retornar dado.
+- **#17/#27:** parser URL seguro e redirects desativados no Codex; casos de redirect e base URL cobertos por testes.
+- **#22, #14, #24, #25, #23:** configuração de limiares, tempo comum, workflow CI, piso da toolchain e dependência SQLite já constam do código/manifestos. A checagem local Rust 1.88 passou; o CI remoto ainda depende de push.
+- **#26 (parcial):** polling por provedor, consultas em threads isoladas, preservação do último dado em erro transitório, backoff e prevenção de workers duplicados. Requer revisão em runtime; issues do inventário podem ter novas condições.
+- **#7 (heurística alterada, não comprovada):** OpenCode usa `time_busy/time_idle` com expiração e Codex combina idade recente do arquivo com eventos de conclusão. Isso continua sendo inferência: formatos reais, semântica dos eventos e detecção de sessão suspensa precisam ser confirmados num turno ao vivo; não declarar resolvido antes disso.
+- **#4 (parcial):** seleção de pasta e remoção segura dos arquivos do app existentes; falta executar visualmente instalador/desinstalador e conferir atualização em pastas distintas.
+
+### Ainda sem solução integral / dependentes de decisão ou teste
+
+- **#5:** seleção de um monitor é implementada; falta teste funcional com dois monitores, inclusive configurações/flyout e persistência após reinício.
+- **#10:** espaçamento exige identificação visual do alvo e teste com duas barras; hipótese anterior era reserva fixa na barra secundária.
+- **#12:** rótulos curtos implementados respeitando “Mostrar rótulos”; falta validar legibilidade em escala real.
+- **#13:** antialias GDI está sempre ativo; falta inspeção visual em DPI/fontes diferentes.
+- **#19 (parcial):** extraídos `win/monitor.rs`, `win/autostart.rs` e `win/registry_install.rs`, mantendo os pontos de entrada usados pelo app. Permanecem UI, renderização e callbacks em `win.rs`.
+- **#20 (parcial, revisão localizada):** revisados ponteiros de enumeração de monitor/fontes, buffer DIB, clipboard e registros; acrescentados comentários SAFETY nos limites FFI mais relevantes. A leitura clipboard agora trata bloco zero sem formar slice de ponteiro nulo; a escrita preserva clipboard se `EmptyClipboard` falha e libera HGLOBAL se a transferência falha. Pintura do flyout/faixa de ordem e renderização tratam falhas de criação do DC/bitmap/fonte sem usar handles nulos. Isso não constitui auditoria linha a linha de todas as chamadas Win32; callbacks/UI ainda precisam de testes reais.
+- **#11:** Linux/macOS não suportados nesta versão.
+- **#9:** código implementado localmente, mas bug reportado pelo usuário segue aberto até novo teste da versão atual.
+- Issues devem ser reconciliados com GitHub atualizado; não há push nem confirmação CI remota.
+
+### Decisões do usuário — continuação
+
+Em 18/12/2026, o usuário autorizou: #5 exibir o widget em um único monitor escolhido; #13 suavização sempre ligada; #12 rótulos curtos (`Gm`, `Cl 7d`, `Cl 5h`) quando rótulos estiverem ativos; #19 extrair módulos sem mudanças de comportamento. Essas decisões removem o bloqueio de escopo, mas não substituem testes visuais/funcionais de Windows.
+
+### Rechecagem após decisões
+
+- #5 já tem seleção de monitor no modelo, no menu e nas configurações; ainda é necessário conferir que o monitor escolhido governa toda a experiência, inclusive menus/flyout e reinício.
+- #12 os rótulos curtos `Gm`, `Cl 7d` e `Cl 5h` são mostrados quando “Mostrar rótulos” está ligado, inclusive nos medidores separados. O usuário confirmou esse comportamento; validar legibilidade visual.
+- #13 suavização de texto está sempre ligada via `ANTIALIASED_QUALITY` em `CreateFontW`; o renderizador usa duas passagens GDI para obter alpha. Não adicionar outra API sem evidência de melhoria; validar visualmente em DPI diferente.
+- #19 (parcial): enumeração de monitores em `monitor.rs`; autostart em `autostart.rs`; entradas de desinstalação em `registry_install.rs`. `win.rs` ainda contém os demais subsistemas e callbacks; continuar em extrações pequenas com validação após cada etapa.
+- #20 (parcial): comentários SAFETY localizados cobrem LPARAMs dos callbacks de fonte, monitor, tema, faixa de ordem e guia de cookie; buffers DIB/clipboard/registro e checagens de alocação em pintura foram revisados. Clipboard inválido/falha de alocação agora aborta sem manipular handle nulo. Ainda não é auditoria de cada chamada Win32; validar fluxos no Windows e revisar outros blocos unsafe.
+- #10 posição/espaçamento: verificar os cálculos e identificar qualquer reserva/offset fixo que contradiga a hipótese do relatório; não alterar geometria sem alvo de tela reproduzível.
+
+
