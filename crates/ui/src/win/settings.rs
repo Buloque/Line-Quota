@@ -615,7 +615,7 @@ unsafe fn antigravity_menu(parent: HWND, button: HWND, tile: HWND) {
         let flags = MF_STRING | if on { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, flags, id, PCWSTR(wide0(text).as_ptr()));
     };
-    item(ID_AG_GEMINI, "Gemini (semanal)", v.gemini);
+    item(ID_AG_GEMINI, "Gemini", v.gemini);
     item(
         ID_AG_CLAUDE_WEEKLY,
         "Claude e GPT (semanal)",

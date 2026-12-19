@@ -518,6 +518,28 @@ unsafe fn go(h: HWND, page: Page) {
     let _ = InvalidateRect(h, None, true);
 }
 
+/// Ícones da barra de título e da barra de tarefas, cada um no tamanho exato (o da classe é um só, de 32 px).
+unsafe fn set_icons(h: HWND, hinst: HMODULE) {
+    for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let px = GetSystemMetrics(metric);
+        if let Ok(icon) = LoadImageW(
+            hinst,
+            PCWSTR(std::ptr::without_provenance(1)),
+            IMAGE_ICON,
+            px,
+            px,
+            LR_DEFAULTCOLOR,
+        ) {
+            SendMessageW(
+                h,
+                WM_SETICON,
+                WPARAM(which as usize),
+                LPARAM(icon.0 as isize),
+            );
+        }
+    }
+}
+
 pub fn run() {
     unsafe {
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
@@ -576,6 +598,7 @@ pub fn run() {
             return;
         };
         MAIN.store(h.0 as isize, Ordering::Relaxed);
+        set_icons(h, hinst);
         build(h);
         apply_theme(h);
         go(h, Page::first(installed_version().is_some()));
@@ -597,7 +620,7 @@ unsafe fn build(h: HWND) {
 
     text("Line Quota", (84, 18, 416, 32), 0, &FONT_TITLE);
     text(
-        "Limites do Claude Code, Codex, OpenCode, Cursor e Antigravity",
+        "Os seus limites, sempre à vista, na barra de tarefas do Windows.",
         (85, 52, 416, 20),
         ID_SUBTITLE,
         &FONT,

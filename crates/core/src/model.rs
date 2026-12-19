@@ -33,6 +33,8 @@ pub enum MeterKind {
     Claude5h,
     /// Antigravity: cota semanal dos modelos Gemini.
     Gemini,
+    /// Antigravity: cota de 5 horas dos modelos Gemini.
+    Gemini5h,
 }
 
 /// Uma janela de limite. `used_pct` vai de 0 a 100.

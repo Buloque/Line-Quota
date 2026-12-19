@@ -4,7 +4,7 @@
 
 # Line Quota
 
-**Os limites do Claude Code, Codex, OpenCode e Antigravity sempre à vista, na barra de tarefas do Windows.**
+**Os seus limites, sempre à vista, na barra de tarefas do Windows.**
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?logo=windows&logoColor=white)
 ![Rust](https://img.shields.io/badge/Rust-nativo-DEA584?logo=rust&logoColor=white)
@@ -35,7 +35,7 @@ abrir, sem Electron: é um executável nativo de **3 MB**.
 | 🎨 **Do seu jeito** | Barra horizontal, vertical, círculo ou blocos; com ou sem número; com ou sem rótulos; ícone, texto ou nada; fundo transparente; qualquer fonte. |
 | ↕️ **Ordem à sua escolha** | Em *Configurações → Ordem na barra* você escolhe a posição de cada IA (Codex, Antigravity e OpenCode; ou Antigravity, Cursor e Codex...): os ícones aparecem na ordem atual e é só **arrastar** um deles para onde quiser, na horizontal. A barra muda na hora. |
 | 🪄 **Modo automático** | Mostra só o que está aberto e some quando nada está rodando. |
-| 🌌 **Antigravity (experimental)** | Mostra a atividade (ponto verde) pelos hooks oficiais dele (`~/.gemini/config/hooks.json`) e as **cotas** (Gemini semanal; Claude e GPT em 5 h e semanal, como na tela de uso dele), num gráfico triplo: três barras lado a lado (ou blocos em fileiras) e, no círculo, três anéis concêntricos: o maior é o Gemini, o do meio o Claude/GPT semanal e o menor o Claude/GPT de 5 h (cada cota num tom de verde: Gemini mais escuro, Claude semanal normal, Claude 5 h mais claro, em qualquer formato). Em *Cotas do Antigravity* você escolhe quais mostrar e se ficam juntas ou separadas, em qualquer formato de gráfico: barras lado a lado e, no círculo, um anel dentro do outro. As cotas vêm do servidor local do próprio Antigravity (só `127.0.0.1`). Fica desligado até você ligar em *Configurações → Provedores* (ou ser encontrado na primeira execução). |
+| 🌌 **Antigravity (experimental)** | Mostra a atividade (ponto verde) pelos hooks oficiais dele (`~/.gemini/config/hooks.json`) e as **cotas** (Gemini e Claude/GPT, cada um em 5 h e semanal, como na tela de uso dele), num gráfico triplo: três barras lado a lado (ou blocos em fileiras) e, no círculo, três anéis concêntricos: o maior é o Gemini (a janela mais gasta; as duas aparecem no painel), o do meio o Claude/GPT semanal e o menor o Claude/GPT de 5 h (cada cota num tom de verde: Gemini mais escuro, Claude semanal normal, Claude 5 h mais claro, em qualquer formato). Em *Cotas do Antigravity* você escolhe quais mostrar e se ficam juntas ou separadas, em qualquer formato de gráfico: barras lado a lado e, no círculo, um anel dentro do outro. As cotas vêm do servidor local do próprio Antigravity (só `127.0.0.1`). Fica desligado até você ligar em *Configurações → Provedores* (ou ser encontrado na primeira execução). |
 | 🧩 **Cursor (experimental)** | Mostra se o Cursor está trabalhando, pelos hooks oficiais dele. O **limite mensal** do plano aparece se você colar o cookie `WorkosCursorSessionToken` do painel (*Configurações → Provedores → Colar cookie*: abre o painel do Cursor, mostra o passo a passo com uma contagem de 3 minutos e detecta o cookie assim que você o copia); o Cursor não tem API oficial de uso nem login para apps de terceiros. Fica desligado até você ligar (ou ser encontrado na primeira execução). |
 | 🔒 **Fica onde você pôs** | A posição vem travada: um clique sem querer não move o widget. |
 
@@ -146,3 +146,5 @@ O `package.ps1` compila o app, compila o instalador embutindo o app e grava o SH
 ## Licença
 
 [MIT](LICENSE).
+
+Os nomes e logotipos de Claude, Codex, OpenCode, Cursor e Antigravity são marcas dos respectivos donos, usados aqui só para identificar cada serviço. O Line Quota não é afiliado a nenhum deles.

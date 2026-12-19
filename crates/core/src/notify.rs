@@ -88,6 +88,7 @@ fn meter_short(k: MeterKind) -> &'static str {
         MeterKind::Claude => "Claude",
         MeterKind::Claude5h => "Claude 5h",
         MeterKind::Gemini => "Gemini",
+        MeterKind::Gemini5h => "Gemini 5h",
     }
 }
 
@@ -106,6 +107,7 @@ fn meter_name(k: MeterKind) -> &'static str {
         MeterKind::Claude => "cota semanal do Claude",
         MeterKind::Claude5h => "cota de 5 horas do Claude",
         MeterKind::Gemini => "cota semanal do Gemini",
+        MeterKind::Gemini5h => "cota de 5 horas do Gemini",
     }
 }
 
@@ -113,7 +115,7 @@ fn meter_name(k: MeterKind) -> &'static str {
 fn is_quota(k: MeterKind) -> bool {
     matches!(
         k,
-        MeterKind::Claude | MeterKind::Claude5h | MeterKind::Gemini
+        MeterKind::Claude | MeterKind::Claude5h | MeterKind::Gemini | MeterKind::Gemini5h
     )
 }
 
@@ -133,13 +135,14 @@ fn progress_for(u: &Usage, m: &Meter, now: i64) -> Progress {
             .map(|s| (s, m)),
         Claude5h => u.meter(Claude).map(|l| (m, l)),
         Claude => u.meter(Claude5h).map(|s| (s, m)),
-        Gemini => None,
+        Gemini5h => u.meter(Gemini).map(|l| (m, l)),
+        Gemini => u.meter(Gemini5h).map(|s| (s, m)),
     }
     .filter(|(short, long)| short.kind != long.kind)
     .filter(|(short, long)| {
         matches!(
             (short.kind, long.kind),
-            (FiveHour, Weekly | Monthly) | (Claude5h, Claude)
+            (FiveHour, Weekly | Monthly) | (Claude5h, Claude) | (Gemini5h, Gemini)
         )
     });
     let (status, value) = match pair {
@@ -149,7 +152,7 @@ fn progress_for(u: &Usage, m: &Meter, now: i64) -> Progress {
             } else {
                 "Semana"
             };
-            if matches!(short.kind, Claude5h) || matches!(long.kind, Claude) {
+            if is_quota(long.kind) {
                 (
                     format!("{}: {:.0}% usado", meter_short(short.kind), short.used_pct),
                     format!("{}: {:.0}% usado", meter_short(long.kind), long.used_pct),
@@ -256,6 +259,7 @@ impl Notifier {
                         .meter(MeterKind::Weekly)
                         .or_else(|| u.meter(MeterKind::Monthly)),
                     MeterKind::Claude5h => u.meter(MeterKind::Claude),
+                    MeterKind::Gemini5h => u.meter(MeterKind::Gemini),
                     _ => None,
                 }
                 .filter(|l| l.used_pct >= 99.5);

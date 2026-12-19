@@ -1,11 +1,12 @@
 //! Widget Win32 (GDI) na barra de tarefas + ícone de bandeja + menu de opções.
-//! Renderização: janela em camadas (per-pixel alpha). Texto usa antialias GDI; o conteúdo é
-//! desenhado sobre preto e branco para extrair alpha por diferença, sem franjas de cor.
+//! Renderização: janela em camadas (per-pixel alpha). Texto e gráficos são desenhados ampliados e reduzidos
+//! pela média (bordas lisas), sobre preto e branco para extrair alpha por diferença, sem franjas de cor.
 use crate::layout::{offset_of, place_on_bar, place_tile, Rect};
 use crate::view::{
     flyout_tree, segments, should_hide, tooltip, visible_ids, FlyKind, Level, ProviderRow, Seg,
     Tone,
 };
+use logos::draw_icon;
 use lq_core::config::{ActivityStyle, Anchor, BarStyle, Config, DisplayMode, LabelStyle};
 use lq_core::config_file::{ConfigFile, SaveError};
 use lq_core::model::{MeterKind, ProviderId};
@@ -44,6 +45,7 @@ const WM_TRAY: u32 = WM_APP + 2;
 const WM_TOAST: u32 = WM_APP + 3;
 const TIMER_POS: usize = 1;
 pub(super) mod cookie_guide;
+mod logos;
 mod monitor;
 pub(super) mod order_strip;
 pub(super) mod settings;
@@ -505,127 +507,68 @@ unsafe fn fill(hdc: HDC, r: &RECT, c: COLORREF) {
     let _ = DeleteObject(b);
 }
 
-unsafe fn line(hdc: HDC, a: (i32, i32), b: (i32, i32)) {
-    let _ = MoveToEx(hdc, a.0, a.1, None);
-    let _ = LineTo(hdc, b.0, b.1);
-}
+/// Quantas vezes maior o conteúdo é desenhado antes de ser reduzido. Com 4, cada pixel é a média de 16.
+const SMOOTH: i32 = 4;
 
-/// Ícones simples desenhados com primitivas GDI (sem arquivos de imagem).
-unsafe fn draw_icon(hdc: HDC, id: ProviderId, x: i32, cy: i32, s: i32, light: bool) {
-    let cx = x + s / 2;
-    let r = s / 2 - 1;
-    let pen = |c: COLORREF, wpx: i32| CreatePen(PS_SOLID, wpx.max(1), c);
-    match id {
-        ProviderId::Claude => {
-            // Estrela de 8 pontas (marca do Claude), laranja.
-            let p = pen(COLORREF(0x005777D9), s / 7);
-            let old = SelectObject(hdc, p);
-            let d = r * 707 / 1000;
-            line(hdc, (cx - r, cy), (cx + r, cy));
-            line(hdc, (cx, cy - r), (cx, cy + r));
-            line(hdc, (cx - d, cy - d), (cx + d, cy + d));
-            line(hdc, (cx - d, cy + d), (cx + d, cy - d));
-            SelectObject(hdc, old);
-            let _ = DeleteObject(p);
-        }
-        ProviderId::Codex => {
-            // Quadrado arredondado violeta com o prompt ">_".
-            let b = CreateSolidBrush(COLORREF(0x00FF5C7A));
-            let np = pen(COLORREF(0x00FF5C7A), 1);
-            let (ob, op) = (SelectObject(hdc, b), SelectObject(hdc, np));
-            let _ = RoundRect(hdc, x, cy - r, x + s, cy + r + 1, s / 3, s / 3);
-            SelectObject(hdc, ob);
-            let wp = pen(COLORREF(0x00FFFFFF), s / 9);
-            SelectObject(hdc, wp);
-            line(
-                hdc,
-                (x + s * 28 / 100, cy - s * 20 / 100),
-                (x + s * 48 / 100, cy),
-            );
-            line(
-                hdc,
-                (x + s * 48 / 100, cy),
-                (x + s * 28 / 100, cy + s * 20 / 100),
-            );
-            line(
-                hdc,
-                (x + s * 54 / 100, cy + s * 22 / 100),
-                (x + s * 76 / 100, cy + s * 22 / 100),
-            );
-            SelectObject(hdc, op);
-            let _ = DeleteObject(b);
-            let _ = DeleteObject(np);
-            let _ = DeleteObject(wp);
-        }
-        ProviderId::OpenCode => {
-            // Quadrado com miolo contrastante (marca do OpenCode).
-            let (outer, inner_c) = if light {
-                (0x00303030, 0x00E0E0E0)
-            } else {
-                (0x00E0E0E0, 0x00202020)
-            };
-            let b = CreateSolidBrush(COLORREF(outer));
-            let np = pen(COLORREF(outer), 1);
-            let (ob, op) = (SelectObject(hdc, b), SelectObject(hdc, np));
-            let _ = Rectangle(hdc, x + s / 6, cy - r, x + s - s / 6, cy + r + 1);
-            SelectObject(hdc, ob);
-            let inner = RECT {
-                left: x + s * 3 / 10,
-                top: cy - r + s / 5,
-                right: x + s - s * 3 / 10,
-                bottom: cy + r + 1 - s / 5,
-            };
-            fill(hdc, &inner, COLORREF(inner_c));
-            SelectObject(hdc, op);
-            let _ = DeleteObject(b);
-            let _ = DeleteObject(np);
-        }
-        ProviderId::Cursor => {
-            // Hexágono com três arestas internas (cubo estilizado), na cor de contraste do tema.
-            let (outer, edge) = if light {
-                (0x00303030, 0x00E0E0E0)
-            } else {
-                (0x00E0E0E0, 0x00202020)
-            };
-            let pt = |k: i32| {
-                let a = (-90.0 + 60.0 * k as f64).to_radians();
-                POINT {
-                    x: cx + (r as f64 * a.cos()).round() as i32,
-                    y: cy + (r as f64 * a.sin()).round() as i32,
-                }
-            };
-            let hex: Vec<POINT> = (0..6).map(pt).collect();
-            let b = CreateSolidBrush(COLORREF(outer));
-            let np = pen(COLORREF(outer), 1);
-            let (ob, op) = (SelectObject(hdc, b), SelectObject(hdc, np));
-            let _ = Polygon(hdc, &hex);
-            SelectObject(hdc, ob);
-            let ep = pen(COLORREF(edge), s / 12);
-            SelectObject(hdc, ep);
-            for k in [1, 3, 5] {
-                line(hdc, (cx, cy), (hex[k as usize].x, hex[k as usize].y));
-            }
-            SelectObject(hdc, op);
-            let _ = DeleteObject(b);
-            let _ = DeleteObject(np);
-            let _ = DeleteObject(ep);
-        }
-        ProviderId::Antigravity => {
-            // Arco em "A" azul (marca do Antigravity): duas pernas que se encontram no topo e uma barra curta.
-            let p = pen(COLORREF(0x00F48542), (s / 6).max(2));
-            let old = SelectObject(hdc, p);
-            let (top, bot) = (cy - r, cy + r);
-            line(hdc, (cx - r * 85 / 100, bot), (cx, top));
-            line(hdc, (cx, top), (cx + r * 85 / 100, bot));
-            line(
-                hdc,
-                (cx - r * 45 / 100, cy + r * 30 / 100),
-                (cx + r * 45 / 100, cy + r * 30 / 100),
-            );
-            SelectObject(hdc, old);
-            let _ = DeleteObject(p);
+const PREMULTIPLIED: BLENDFUNCTION = BLENDFUNCTION {
+    BlendOp: AC_SRC_OVER as u8,
+    BlendFlags: 0,
+    SourceConstantAlpha: 255,
+    AlphaFormat: AC_SRC_ALPHA as u8,
+};
+
+/// DC em memória e uma imagem BGRA de `w`x`h` (de cima para baixo) com os seus bytes. Quem chama seleciona e libera.
+unsafe fn dib(like: HDC, w: i32, h: i32) -> Option<(HDC, HBITMAP, *mut u8)> {
+    let mem = CreateCompatibleDC(like);
+    if mem.0.is_null() {
+        return None;
+    }
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    match CreateDIBSection(like, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+        Ok(bmp) if !bits.is_null() => Some((mem, bmp, bits as *mut u8)),
+        _ => {
+            let _ = DeleteDC(mem);
+            None
         }
     }
+}
+
+/// Amplia o DC em `SMOOTH` vezes: as coordenadas continuam em pixels da tela. As medidas de texto também passam por
+/// aqui, para que a largura calculada seja a mesma do desenho.
+unsafe fn magnify(hdc: HDC) {
+    SetMapMode(hdc, MM_ANISOTROPIC);
+    let _ = SetWindowExtEx(hdc, 1, 1, None);
+    let _ = SetViewportExtEx(hdc, SMOOTH, SMOOTH, None);
+}
+
+/// Reduz a imagem ampliada (`w`x`h` já no tamanho final) pela média de cada bloco. Só as três cores.
+fn shrink(big: &[u8], w: usize, h: usize) -> Vec<[u8; 3]> {
+    let n = SMOOTH as usize;
+    let area = (n * n) as u32;
+    let mut sums = vec![[0u32; 3]; w * h];
+    for (y, row) in big.chunks_exact(w * n * 4).enumerate() {
+        for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+            let sum = &mut sums[y / n * w + x / n];
+            for c in 0..3 {
+                sum[c] += p[c] as u32;
+            }
+        }
+    }
+    sums.into_iter()
+        .map(|s| s.map(|c| ((c + area / 2) / area) as u8))
+        .collect()
 }
 
 /// Tamanho (largura, altura) do gráfico de cada formato.
@@ -926,7 +869,6 @@ unsafe fn draw_gauge_rect(
     }
 }
 
-/// Mede (ou desenha, se `draw`) os itens. Retorna (largura total, altura do texto).
 unsafe fn draw_lock(hdc: HDC, x: i32, y: i32, size: i32, c: COLORREF) {
     let body_top = y + size * 45 / 100;
     let body = RECT {
@@ -940,6 +882,7 @@ unsafe fn draw_lock(hdc: HDC, x: i32, y: i32, size: i32, c: COLORREF) {
     let old = SelectObject(hdc, pen);
     let null_brush = GetStockObject(NULL_BRUSH);
     let old_brush = SelectObject(hdc, null_brush);
+    SetArcDirection(hdc, AD_CLOCKWISE); // a alça é a metade de cima
     let _ = Arc(
         hdc,
         x + size * 25 / 100,
@@ -956,6 +899,8 @@ unsafe fn draw_lock(hdc: HDC, x: i32, y: i32, size: i32, c: COLORREF) {
     let _ = DeleteObject(pen);
 }
 
+/// Mede (ou desenha, se `draw`) os itens num DC ampliado por `magnify`. Retorna (largura total, altura do texto,
+/// posição x de cada logotipo): os logotipos entram depois, já no tamanho final.
 unsafe fn run_items(
     hdc: HDC,
     segs: &[Seg],
@@ -963,10 +908,14 @@ unsafe fn run_items(
     height: i32,
     draw: bool,
     light: bool,
-) -> (i32, i32) {
-    let mut ext = SIZE::default();
-    let _ = GetTextExtentPoint32W(hdc, &wide("Ag"), &mut ext);
-    let text_h = ext.cy;
+) -> (i32, i32, Vec<(ProviderId, i32)>) {
+    let mut metrics = TEXTMETRICW::default();
+    let _ = GetTextMetricsW(hdc, &mut metrics);
+    let text_h = metrics.tmHeight;
+    // Linha de base num pixel inteiro: o pé das letras fica nítido.
+    let baseline = (height - text_h) / 2 + metrics.tmAscent;
+    SetTextAlign(hdc, TA_BASELINE);
+    let mut logos = Vec::new();
     let mut x = origin_x;
     for s in segs {
         match s {
@@ -976,14 +925,12 @@ unsafe fn run_items(
                 let _ = GetTextExtentPoint32W(hdc, &tw, &mut sz);
                 if draw {
                     SetTextColor(hdc, color(*l, light));
-                    let _ = TextOutW(hdc, x, (height - text_h) / 2, &tw);
+                    let _ = TextOutW(hdc, x, baseline, &tw);
                 }
                 x += sz.cx;
             }
             Seg::Icon(id) => {
-                if draw {
-                    draw_icon(hdc, *id, x, height / 2, icon_px(), light);
-                }
+                logos.push((*id, x));
                 x += icon_px();
             }
             Seg::Dot(l, small) => {
@@ -1045,7 +992,7 @@ unsafe fn run_items(
             }
         }
     }
-    (x - origin_x, text_h)
+    (x - origin_x, text_h, logos)
 }
 
 /// Desenha o quadro e o envia à janela em camadas.
@@ -1055,62 +1002,66 @@ unsafe fn render(hwnd: HWND, segs: &[Seg], rect: Rect, transparent: bool, light:
     if screen.0.is_null() {
         return;
     }
-    let mem = CreateCompatibleDC(screen);
-    if mem.0.is_null() {
-        ReleaseDC(None, screen);
-        return;
-    }
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let mut bits: *mut c_void = std::ptr::null_mut();
-    let Ok(bmp) = CreateDIBSection(screen, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-        let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        return;
-    };
-    let old_bmp = SelectObject(mem, bmp);
-    let font = create_font(FONT_PX.load(Ordering::Relaxed));
-    if font.0.is_null() {
+    if let Some((mem, bmp, bits)) = dib(screen, w, h) {
+        let old_bmp = SelectObject(mem, bmp);
+        // SAFETY: `dib` devolveu uma seção de w*h*4 bytes, que vive até o DeleteObject abaixo.
+        let px = std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize);
+        if let Some(logos) = paint_smooth(mem, segs, px, (w, h), transparent, light) {
+            for (id, x) in logos {
+                draw_icon(mem, id, x, h / 2, icon_px(), light);
+            }
+            present(hwnd, mem, rect);
+        }
         SelectObject(mem, old_bmp);
         let _ = DeleteObject(bmp);
         let _ = DeleteDC(mem);
-        ReleaseDC(None, screen);
-        return;
     }
-    let old_font = SelectObject(mem, font);
-    SetBkMode(mem, TRANSPARENT);
+    ReleaseDC(None, screen);
+}
+
+/// Desenha textos e gráficos ampliados e grava o resultado, já reduzido, em `px`. Devolve onde vão os logotipos.
+unsafe fn paint_smooth(
+    like: HDC,
+    segs: &[Seg],
+    px: &mut [u8],
+    (w, h): (i32, i32),
+    transparent: bool,
+    light: bool,
+) -> Option<Vec<(ProviderId, i32)>> {
+    let (bw, bh) = (w * SMOOTH, h * SMOOTH);
+    let (big, bmp, bits) = dib(like, bw, bh)?;
+    let font = create_font(FONT_PX.load(Ordering::Relaxed));
+    if font.0.is_null() {
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(big);
+        return None;
+    }
+    let old_bmp = SelectObject(big, bmp);
+    magnify(big);
+    let old_font = SelectObject(big, font);
+    SetBkMode(big, TRANSPARENT);
     let full = RECT {
         left: 0,
         top: 0,
         right: w,
         bottom: h,
     };
-    // SAFETY: CreateDIBSection succeeded and the requested 32bpp dimensions are positive.
-    // The returned pointer addresses at least w*h*4 bytes for this top-down DIB.
-    let px = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-    let pad = scale(8);
-
+    let mut logos = Vec::new();
+    let mut paint = |background: u32| {
+        fill(big, &full, COLORREF(background));
+        logos = run_items(big, segs, scale(8), h, true, light).2;
+        let _ = GdiFlush();
+        // SAFETY: seção de bw*bh*4 bytes, viva até o DeleteObject abaixo; o GdiFlush terminou o desenho.
+        let pixels = std::slice::from_raw_parts(bits, (bw * bh * 4) as usize);
+        shrink(pixels, w as usize, h as usize)
+    };
     if transparent {
         // Passo 1: sobre preto. Passo 2: sobre branco. alpha = 255 - (branco - preto).
-        fill(mem, &full, COLORREF(0x00000000));
-        run_items(mem, segs, pad, h, true, light);
-        let black = px.to_vec();
-        fill(mem, &full, COLORREF(0x00FFFFFF));
-        run_items(mem, segs, pad, h, true, light);
-        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let b = &black[i * 4..i * 4 + 3];
+        let black = paint(0x00000000);
+        let white = paint(0x00FFFFFF);
+        for ((p, b), w) in px.as_chunks_mut::<4>().0.iter_mut().zip(&black).zip(&white) {
             let d: i32 = (0..3)
-                .map(|c| (p[c] as i32 - b[c] as i32).max(0))
+                .map(|c| (w[c] as i32 - b[c] as i32).max(0))
                 .sum::<i32>()
                 / 3;
             let a = (255 - d).clamp(0, 255);
@@ -1120,29 +1071,30 @@ unsafe fn render(hwnd: HWND, segs: &[Seg], rect: Rect, transparent: bool, light:
             p[3] = a.max(1) as u8; // alpha mínimo 1: a área inteira recebe cliques/arraste
         }
     } else {
-        fill(
-            mem,
-            &full,
-            COLORREF(if light { 0x00F3F3F3 } else { 0x00202020 }),
-        );
-        run_items(mem, segs, pad, h, true, light);
-        for p in px.as_chunks_mut::<4>().0 {
-            p[3] = 255;
+        let opaque = paint(if light { 0x00F3F3F3 } else { 0x00202020 });
+        for (p, c) in px.as_chunks_mut::<4>().0.iter_mut().zip(&opaque) {
+            *p = [c[0], c[1], c[2], 255];
         }
     }
+    SelectObject(big, old_font);
+    let _ = DeleteObject(font);
+    SelectObject(big, old_bmp);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(big);
+    Some(logos)
+}
 
+/// Envia a imagem pronta à janela em camadas.
+unsafe fn present(hwnd: HWND, mem: HDC, rect: Rect) {
     let pos = POINT {
         x: rect.l,
         y: rect.t,
     };
-    let size = SIZE { cx: w, cy: h };
-    let src = POINT { x: 0, y: 0 };
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: 255,
-        AlphaFormat: AC_SRC_ALPHA as u8,
+    let size = SIZE {
+        cx: rect.w().max(1),
+        cy: rect.h().max(1),
     };
+    let src = POINT { x: 0, y: 0 };
     let _ = UpdateLayeredWindow(
         hwnd,
         HDC::default(),
@@ -1151,16 +1103,9 @@ unsafe fn render(hwnd: HWND, segs: &[Seg], rect: Rect, transparent: bool, light:
         mem,
         Some(&src),
         COLORREF(0),
-        Some(&blend),
+        Some(&PREMULTIPLIED),
         ULW_ALPHA,
     );
-
-    SelectObject(mem, old_font);
-    let _ = DeleteObject(font);
-    SelectObject(mem, old_bmp);
-    let _ = DeleteObject(bmp);
-    let _ = DeleteDC(mem);
-    ReleaseDC(None, screen);
 }
 
 unsafe fn fullscreen_covers_target(hwnd: HWND, cfg: &Config) -> bool {
@@ -1275,10 +1220,12 @@ unsafe fn relayout(hwnd: HWND) {
         }
         return;
     }
-    let old = SelectObject(hdc, font);
-    let (content_w, text_h) = run_items(hdc, &segs, 0, 0, false, false);
+    let saved = SaveDC(hdc);
+    magnify(hdc);
+    SelectObject(hdc, font);
+    let (content_w, text_h, _) = run_items(hdc, &segs, 0, 0, false, false);
     update_hits(hdc, &segs, &ids, content_w);
-    SelectObject(hdc, old);
+    let _ = RestoreDC(hdc, saved);
     let _ = DeleteObject(font);
     ReleaseDC(hwnd, hdc);
 

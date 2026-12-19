@@ -204,7 +204,17 @@ fn antigravity_segs(u: &Usage, cfg: &Config, out: &mut Vec<Seg>) {
     .into_iter()
     .filter(|(_, _, on, _)| *on)
     .filter_map(|(tag, k, _, tone)| {
-        u.meter(k).map(|m| {
+        let m = u.meter(k);
+        // O Gemini tem um gráfico só, com a janela mais gasta: é a que bloqueia primeiro (as duas saem no painel).
+        let m = if k == MeterKind::Gemini {
+            match (m, u.meter(MeterKind::Gemini5h)) {
+                (Some(w), Some(h)) if h.used_pct > w.used_pct => Some(h),
+                (w, h) => w.or(h),
+            }
+        } else {
+            m
+        };
+        m.map(|m| {
             (
                 tag,
                 if cfg.ui.show_remaining {
@@ -221,9 +231,14 @@ fn antigravity_segs(u: &Usage, cfg: &Config, out: &mut Vec<Seg>) {
     if shown.is_empty() {
         return;
     }
-    if shown.iter().any(|(tag, _, used, _)| {
-        matches!(*tag, "Gm" | "Cl 7d") && used.clamp(0.0, 100.0).round() >= 100.0
-    }) {
+    // Cadeado só para cota semanal esgotada (a de 5 horas volta logo).
+    let exhausted = |k| {
+        u.meter(k)
+            .is_some_and(|m| m.used_pct.clamp(0.0, 100.0).round() >= 100.0)
+    };
+    if (av.gemini && exhausted(MeterKind::Gemini))
+        || (av.claude_weekly && exhausted(MeterKind::Claude))
+    {
         out.push(Seg::LockSmall);
     }
     let (bars, nums) = (
@@ -298,6 +313,7 @@ pub fn tooltip(rows: &[ProviderRow], cfg: &Config) -> String {
                         MeterKind::Claude => "Claude",
                         MeterKind::Claude5h => "Claude 5h",
                         MeterKind::Gemini => "Gemini",
+                        MeterKind::Gemini5h => "Gemini 5h",
                     };
                     s.push_str(&format!(" {tag} {:.0}%", m.used_pct));
                 }
@@ -453,6 +469,17 @@ pub fn limit_lines(row: &ProviderRow, now: i64) -> Vec<FlyLine> {
     let mut v = Vec::new();
     match &row.result {
         Err(e) => v.push(fl(FlyKind::Body, "Limites", e.clone(), Level::Crit)),
+        // As cotas vêm do servidor local do Antigravity: sem resposta, não dá para saber o plano.
+        Ok(u) if u.meters.is_empty() && row.id == ProviderId::Antigravity => v.push(fl(
+            FlyKind::Body,
+            "Limites",
+            if row.running {
+                "O Antigravity ainda não informou os limites"
+            } else {
+                "Abra o Antigravity para ver os limites"
+            },
+            Level::Dim,
+        )),
         Ok(u) if u.meters.is_empty() => v.push(fl(
             FlyKind::Body,
             "Plano",
@@ -468,6 +495,7 @@ pub fn limit_lines(row: &ProviderRow, now: i64) -> Vec<FlyLine> {
                     MeterKind::Claude => "Claude semanal",
                     MeterKind::Claude5h => "Claude 5 horas",
                     MeterKind::Gemini => "Gemini semanal",
+                    MeterKind::Gemini5h => "Gemini 5 horas",
                 };
                 let reset = m
                     .resets_at
@@ -1106,6 +1134,63 @@ mod window_tests {
             .iter()
             .any(|l| l.text.contains("Nenhum chat ativo nos últimos 30 min")));
         assert_eq!(fmt_window(120), "2 h");
+    }
+
+    #[test]
+    fn antigravity_gemini_shows_the_tightest_window_and_says_when_it_cannot_measure() {
+        use lq_core::model::{Meter, MeterKind};
+        let m = |kind, used_pct| Meter {
+            kind,
+            used_pct,
+            resets_at: None,
+            estimated: false,
+        };
+        let row = |running, meters| ProviderRow {
+            id: ProviderId::Antigravity,
+            activity: AgentState::Idle,
+            running,
+            detail: None,
+            chats: vec![],
+            result: Ok(Usage {
+                provider: ProviderId::Antigravity,
+                meters,
+            }),
+        };
+        let mut c = Config::default();
+        c.ui.display = DisplayMode::Both;
+        c.antigravity.enabled = true;
+        let gemini = |weekly, five_hour| {
+            let r = row(
+                true,
+                vec![
+                    m(MeterKind::Gemini, weekly),
+                    m(MeterKind::Gemini5h, five_hour),
+                ],
+            );
+            let segs = segments(std::slice::from_ref(&r), &c);
+            let used = segs.iter().find_map(|s| match s {
+                Seg::Multi(p, _) => Some(p[0].0),
+                _ => None,
+            });
+            (used.unwrap(), segs.contains(&Seg::LockSmall))
+        };
+        assert_eq!(gemini(30.0, 10.0), (0.3, false));
+        assert_eq!(gemini(30.0, 100.0), (1.0, false)); // a de 5 horas não ganha cadeado
+        assert_eq!(gemini(100.0, 10.0), (1.0, true));
+
+        let both = row(
+            true,
+            vec![m(MeterKind::Gemini, 30.0), m(MeterKind::Gemini5h, 10.0)],
+        );
+        let labels: Vec<String> = limit_lines(&both, 0).into_iter().map(|l| l.label).collect();
+        assert_eq!(labels, ["Gemini semanal", "Gemini 5 horas"]);
+
+        // Sem resposta do Antigravity não se afirma que o plano é gratuito.
+        for running in [true, false] {
+            let l = &limit_lines(&row(running, vec![]), 0)[0];
+            assert_eq!(l.label, "Limites");
+            assert!(!l.text.contains("Gratuito"));
+        }
     }
 
     #[test]

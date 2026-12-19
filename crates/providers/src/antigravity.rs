@@ -41,10 +41,7 @@ pub fn parse_user_status(json: &str) -> Result<Usage, String> {
         .ok_or_else(|| "Antigravity: resposta de uso em formato inesperado".to_string())?;
     let mut groups: [Option<(f32, Option<i64>)>; 2] = [None, None]; // [Gemini, Claude e abertos]
     for m in models {
-        let Some(frac) = m["quotaInfo"]["remainingFraction"]
-            .as_f64()
-            .filter(|f| f.is_finite())
-        else {
+        let Some(frac) = remaining_fraction(&m["quotaInfo"]) else {
             continue;
         };
         let used = ((1.0 - frac) * 100.0).clamp(0.0, 100.0) as f32;
@@ -85,8 +82,17 @@ pub fn parse_user_status(json: &str) -> Result<Usage, String> {
     })
 }
 
-/// Interpreta `RetrieveUserQuotaSummary` (o que a tela de uso do Antigravity mostra): grupos de modelos com janelas
-/// (`weekly`, `5h`). Gemini -> cota semanal; Claude e modelos abertos -> semanal e de 5 horas.
+/// Fração que resta de uma cota. O servidor omite os campos zerados: sem a fração, mas com a data de renovação, a
+/// cota acabou; sem os dois, não há cota.
+fn remaining_fraction(quota: &Value) -> Option<f64> {
+    match &quota["remainingFraction"] {
+        Value::Null => quota["resetTime"].is_string().then_some(0.0),
+        v => v.as_f64().filter(|f| f.is_finite()),
+    }
+}
+
+/// Interpreta `RetrieveUserQuotaSummary` (o que a tela de uso do Antigravity mostra): grupos de modelos (Gemini; Claude
+/// e demais), cada um com a janela semanal (`weekly`) e a de 5 horas (`5h`).
 pub fn parse_quota_summary(json: &str) -> Result<Usage, String> {
     let v: Value = serde_json::from_str(json)
         .map_err(|_| "Antigravity: resposta de uso inválida".to_string())?;
@@ -99,10 +105,11 @@ pub fn parse_quota_summary(json: &str) -> Result<Usage, String> {
             .as_str()
             .is_some_and(|n| n.starts_with("Gemini"));
         for b in g["buckets"].as_array().into_iter().flatten() {
-            let Some(frac) = b["remainingFraction"].as_f64().filter(|f| f.is_finite()) else {
+            let Some(frac) = remaining_fraction(b) else {
                 continue;
             };
             let kind = match (gemini, b["window"].as_str().unwrap_or("")) {
+                (true, "5h") => MeterKind::Gemini5h,
                 (true, _) => MeterKind::Gemini,
                 (false, "5h") => MeterKind::Claude5h,
                 (false, _) => MeterKind::Claude,
@@ -149,6 +156,27 @@ fn parse_daemon(contents: &str) -> Option<(u16, u32, String)> {
     Some((port, pid, token))
 }
 
+/// O servidor local roda no próprio `Antigravity.exe` ou, nas versões atuais, no `language_server*.exe` que vem com
+/// ele (`...\antigravity\resources\bin\`). Outros editores têm um executável de mesmo nome: só vale o que está dentro
+/// de uma pasta do Antigravity.
+#[cfg(any(windows, test))]
+fn is_antigravity_exe(path: &std::path::Path) -> bool {
+    let Some(name) = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    name == "antigravity.exe"
+        || (name.starts_with("language_server")
+            && name.ends_with(".exe")
+            && path.ancestors().skip(1).any(|dir| {
+                dir.file_name()
+                    .is_some_and(|d| d.eq_ignore_ascii_case("antigravity"))
+                    || dir.join("Antigravity.exe").is_file()
+            }))
+}
+
 #[cfg(windows)]
 fn daemon_process_matches(pid: u32) -> bool {
     if let Ok(expected) = std::env::var("LINEQUOTA_ANTIGRAVITY_TEST_PID") {
@@ -173,12 +201,9 @@ fn daemon_process_matches(pid: u32) -> bool {
     }
     .is_ok();
     let matches = ok
-        && std::path::Path::new(&String::from_utf16_lossy(&path[..size as usize]))
-            .file_name()
-            .is_some_and(|name| {
-                name.to_string_lossy()
-                    .eq_ignore_ascii_case("antigravity.exe")
-            });
+        && is_antigravity_exe(std::path::Path::new(&String::from_utf16_lossy(
+            &path[..size as usize],
+        )));
     unsafe {
         let _ = windows::Win32::Foundation::CloseHandle(process);
     }
@@ -379,6 +404,44 @@ mod tests {
         assert!((u.meter(MeterKind::Claude).unwrap().used_pct - 12.93).abs() < 0.01);
         assert_eq!(u.meter(MeterKind::Claude5h).unwrap().used_pct, 50.0);
         assert!(parse_quota_summary("{}").is_err() && parse_quota_summary("x").is_err());
+    }
+
+    #[test]
+    fn gemini_has_its_own_five_hour_window() {
+        // Formato do Antigravity 2.42: o Gemini também tem a janela de 5 horas, e a cota zerada vem sem a fração.
+        let j = r#"{"response":{"groups":[
+            {"displayName":"Gemini Models","buckets":[
+              {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.25,"resetTime":"2026-12-19T23:09:48Z"},
+              {"bucketId":"gemini-5h","window":"5h","resetTime":"2026-12-19T21:10:57Z"}]},
+            {"displayName":"Claude and GPT models","buckets":[
+              {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":"2026-12-25T11:14:49Z"},
+              {"bucketId":"3p-5h","window":"5h","remainingFraction":1},
+              {"bucketId":"3p-other","window":"5h"}]}]}}"#;
+        let u = parse_quota_summary(j).unwrap();
+        assert_eq!(u.meter(MeterKind::Gemini).unwrap().used_pct, 75.0);
+        assert_eq!(u.meter(MeterKind::Gemini5h).unwrap().used_pct, 100.0);
+        assert_eq!(u.meter(MeterKind::Claude).unwrap().used_pct, 50.0);
+        let claude_5h = u.meter(MeterKind::Claude5h).unwrap();
+        assert_eq!((claude_5h.used_pct, claude_5h.resets_at), (0.0, None));
+    }
+
+    #[test]
+    fn local_server_runs_in_antigravity_or_in_its_language_server() {
+        let ok = |p: &str| is_antigravity_exe(std::path::Path::new(p));
+        assert!(ok(
+            "C:/Users/x/AppData/Local/Programs/antigravity/Antigravity.exe"
+        ));
+        assert!(ok(
+            "C:/Users/x/AppData/Local/Programs/Antigravity/resources/bin/language_server.exe"
+        ));
+        assert!(ok(
+            "C:/Apps/antigravity/resources/bin/language_server_windows_x64.exe"
+        ));
+        assert!(!ok(
+            "C:/Users/x/AppData/Local/Programs/Windsurf/resources/bin/language_server.exe"
+        ));
+        assert!(!ok("C:/Apps/antigravity/resources/bin/outro.exe"));
+        assert!(!ok(""));
     }
 
     #[test]
