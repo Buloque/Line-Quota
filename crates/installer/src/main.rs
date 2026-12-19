@@ -41,6 +41,40 @@ fn plan(installed: Option<&str>, new: &str) -> Plan {
     }
 }
 
+/// Páginas da janela do instalador.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    /// Já instalado: escolher entre reinstalar/atualizar e desinstalar.
+    Home,
+    /// Pasta e opções da instalação.
+    Options,
+    /// Confirmação da remoção.
+    Remove,
+    /// Instalando ou removendo (não dá para cancelar).
+    Working,
+    /// Terminou, com sucesso ou erro.
+    Finished,
+}
+
+impl Page {
+    fn first(installed: bool) -> Self {
+        if installed {
+            Page::Home
+        } else {
+            Page::Options
+        }
+    }
+
+    /// Para onde "Cancelar" leva; `None` fecha o instalador.
+    fn back(self, installed: bool) -> Option<Page> {
+        match self {
+            Page::Options | Page::Remove if installed => Some(Page::Home),
+            Page::Working => Some(Page::Working),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,6 +84,21 @@ mod tests {
         assert!(parse_version("0.10.0") > parse_version("0.9.9"));
         assert_eq!(parse_version("v1.2"), (1, 2, 0));
         assert_eq!(parse_version("lixo"), (0, 0, 0));
+    }
+
+    #[test]
+    fn cancel_goes_back_to_the_first_page_before_closing() {
+        assert_eq!(Page::first(true), Page::Home);
+        assert_eq!(Page::Options.back(true), Some(Page::Home));
+        assert_eq!(Page::Remove.back(true), Some(Page::Home));
+        assert_eq!(Page::Home.back(true), None);
+        // Primeira instalação: as opções já são a primeira página.
+        assert_eq!(Page::first(false), Page::Options);
+        assert_eq!(Page::Options.back(false), None);
+        // No meio do trabalho, Esc/Cancelar não fazem nada.
+        assert_eq!(Page::Working.back(true), Some(Page::Working));
+        assert_eq!(Page::Working.back(false), Some(Page::Working));
+        assert_eq!(Page::Finished.back(true), None);
     }
 
     #[test]

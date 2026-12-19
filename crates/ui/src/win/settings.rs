@@ -4,7 +4,9 @@ use super::*;
 
 static SET_HWND: AtomicIsize = AtomicIsize::new(0);
 static SET_FONT: AtomicIsize = AtomicIsize::new(0);
+static SET_FONT_TITLE: AtomicIsize = AtomicIsize::new(0);
 const ID_STATUS: usize = 900;
+const ID_HINT: usize = 901; // texto de ajuda (cinza)
 const ID_CLOSE: usize = 999;
 const TIMER_SYNC: usize = 3;
 
@@ -54,12 +56,8 @@ unsafe fn mk(
 
 const BS_CHECK: u32 = 0x3 | 0x10000; // AUTOCHECKBOX | WS_TABSTOP
 const BS_PUSH: u32 = 0x10000;
-const BS_GROUP: u32 = 0x7;
 const CB_LIST: u32 = 0x3 | 0x200000 | 0x10000; // DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-unsafe fn group(p: HWND, text: &str, x: i32, y: i32, w: i32, h: i32) {
-    mk(p, w!("BUTTON"), text, BS_GROUP, (x, y, w, h), 0);
-}
 unsafe fn check(p: HWND, text: &str, x: i32, y: i32, w: i32, id: usize) {
     mk(p, w!("BUTTON"), text, BS_CHECK, (x, y, w, 22), id);
 }
@@ -82,7 +80,321 @@ unsafe fn combo(p: HWND, x: i32, y: i32, w: i32, id: usize, items: &[&str]) -> H
     h
 }
 
-pub(super) unsafe fn open(tile: HWND) {
+/// Cartões (fundo das seções), em unidades de 96 dpi; pintados no WM_ERASEBKGND.
+static CARDS: Mutex<Vec<(i32, i32, i32, i32)>> = Mutex::new(Vec::new());
+
+// Grade da janela, em unidades de 96 dpi: três colunas iguais, para caber também em telas baixas ou com zoom.
+const MARGIN: i32 = 16;
+const GAP: i32 = 12;
+const COL_W: i32 = 296;
+const PAD: i32 = 12;
+const INNER_W: i32 = COL_W - 2 * PAD;
+const LABEL_W: i32 = 96;
+const CHECK_H: i32 = 24;
+const ROW_H: i32 = 30;
+const INDENT: i32 = 18;
+
+/// Monta uma coluna de cima para baixo: cada linha ocupa a sua altura, então nada se sobrepõe.
+struct Column {
+    h: HWND,
+    x: i32,
+    y: i32,
+    card_top: i32,
+}
+
+impl Column {
+    fn new(h: HWND, index: i32) -> Self {
+        Self {
+            h,
+            x: MARGIN + index * (COL_W + GAP) + PAD,
+            y: MARGIN,
+            card_top: MARGIN,
+        }
+    }
+    unsafe fn begin(&mut self, title: &str) {
+        self.card_top = self.y;
+        let t = mk(
+            self.h,
+            w!("STATIC"),
+            title,
+            0,
+            (self.x, self.y + 10, INNER_W, 20),
+            0,
+        );
+        let font = SET_FONT_TITLE.load(Ordering::Relaxed);
+        if font != 0 {
+            SendMessageW(t, WM_SETFONT, WPARAM(font as usize), LPARAM(1));
+        }
+        self.y += 36;
+    }
+    /// Fecha o cartão; devolve onde ele termina.
+    fn end(&mut self) -> i32 {
+        let bottom = self.y + PAD - 2;
+        CARDS
+            .lock()
+            .unwrap()
+            .push((self.x - PAD, self.card_top, COL_W, bottom - self.card_top));
+        self.y = bottom + GAP;
+        bottom
+    }
+    unsafe fn check(&mut self, text: &str, id: usize) {
+        check(self.h, text, self.x, self.y, INNER_W, id);
+        self.y += CHECK_H;
+    }
+    /// Opção que depende da de cima.
+    unsafe fn sub_check(&mut self, text: &str, id: usize) {
+        check(self.h, text, self.x + INDENT, self.y, INNER_W - INDENT, id);
+        self.y += CHECK_H;
+    }
+    unsafe fn check_pair(&mut self, a: (&str, usize), b: (&str, usize)) {
+        let w = INNER_W / 2;
+        check(self.h, a.0, self.x, self.y, w, a.1);
+        check(self.h, b.0, self.x + w, self.y, w, b.1);
+        self.y += CHECK_H;
+    }
+    unsafe fn combo(&mut self, text: &str, id: usize, items: &[&str]) -> HWND {
+        label(self.h, text, self.x, self.y, LABEL_W);
+        let c = combo(
+            self.h,
+            self.x + LABEL_W,
+            self.y,
+            INNER_W - LABEL_W,
+            id,
+            items,
+        );
+        self.y += ROW_H;
+        c
+    }
+    /// Provedor com botões próprios à direita, alinhados à coluna dos comboboxes.
+    unsafe fn check_buttons(&mut self, item: (&str, usize), buttons: &[(&str, usize, i32)]) {
+        check(self.h, item.0, self.x, self.y + 2, LABEL_W, item.1);
+        self.buttons_at(self.x + LABEL_W, buttons);
+    }
+    unsafe fn buttons(&mut self, buttons: &[(&str, usize, i32)]) {
+        self.buttons_at(self.x, buttons);
+    }
+    unsafe fn buttons_at(&mut self, mut x: i32, buttons: &[(&str, usize, i32)]) {
+        for (text, id, w) in buttons {
+            push(self.h, text, x, self.y, *w, *id);
+            x += w + 8;
+        }
+        self.y += ROW_H + 2;
+    }
+    unsafe fn text(&mut self, text: &str, id: usize) {
+        mk(
+            self.h,
+            w!("STATIC"),
+            text,
+            0,
+            (self.x, self.y, INNER_W, 18),
+            id,
+        );
+        self.y += 24;
+    }
+    fn space(&mut self, px: i32) {
+        self.y += px;
+    }
+}
+
+/// Cria todos os controles; devolve o tamanho da área útil (96 dpi).
+unsafe fn build(h: HWND) -> (i32, i32) {
+    CARDS.lock().unwrap().clear();
+
+    // Coluna 1: aparência e ordem na barra.
+    let mut c = Column::new(h, 0);
+    c.begin("Aparência");
+    c.combo(
+        "Exibição",
+        ID_DISPLAY,
+        &["Número", "Gráfico", "Gráfico + número"],
+    );
+    c.combo(
+        "Gráfico",
+        ID_BARSTYLE,
+        &["Barra horizontal", "Barra vertical", "Círculo", "Blocos"],
+    );
+    c.combo(
+        "Identificação",
+        ID_LABELS,
+        &["Ícone", "Texto (Cl / Cx)", "Nenhuma"],
+    );
+    let fc = c.combo("Fonte", ID_FONT, &[]);
+    for (i, n) in FONTS.iter().enumerate().filter(|(_, n)| font_installed(n)) {
+        let idx = SendMessageW(
+            fc,
+            CB_ADDSTRING,
+            WPARAM(0),
+            LPARAM(wide0(n).as_ptr() as isize),
+        )
+        .0;
+        SendMessageW(fc, CB_SETITEMDATA, WPARAM(idx as usize), LPARAM(i as isize));
+    }
+    c.combo("Atividade", ID_ACTSTYLE, &["Ponto grande", "Ponto pequeno"]);
+    c.space(4);
+    c.check_pair(
+        ("Limite de 5 horas", ID_SHOW_5H),
+        ("Limite semanal", ID_SHOW_WEEK),
+    );
+    c.check("Mostrar o que resta (em vez do usado)", ID_SHOW_REMAINING);
+    c.check("Mostrar rótulos (5h / 7d / 30d)", ID_TAGS);
+    c.check("Tarefa ativa / aguardando resposta", ID_SHOW_ACTIVITY);
+    c.check("Fundo transparente", ID_TRANSPARENT);
+    c.end();
+
+    // Os ícones, na ordem atual; é só arrastar para onde quiser.
+    c.begin("Ordem na barra");
+    c.text("Arraste os ícones para mudar a ordem.", ID_HINT);
+    super::order_strip::create(h, c.x, c.y);
+    c.space(super::order_strip::TILE_H);
+    let left = c.end();
+
+    // Coluna 2: provedores e alertas. O que é só de um provedor fica na linha dele.
+    let mut c = Column::new(h, 1);
+    c.begin("Provedores");
+    c.check("Claude Code", ID_PROVIDER);
+    c.check("Codex", ID_PROVIDER + 1);
+    c.check("OpenCode", ID_PROVIDER + 2);
+    c.check_buttons(
+        ("Cursor", ID_PROVIDER + 3),
+        &[
+            ("Colar cookie", ID_CURSOR_PASTE, 104),
+            ("Limpar", ID_CURSOR_CLEAR, 64),
+        ],
+    );
+    c.check_buttons(
+        ("Antigravity", ID_PROVIDER + 4),
+        &[("Escolher cotas  ▾", ID_AG_MENU, 176)],
+    );
+    c.check("Modo automático (só o que está aberto)", ID_AUTO);
+    c.sub_check("Ocultar se nada estiver aberto", ID_AUTO_HIDE);
+    c.end();
+
+    c.begin("Alertas");
+    c.check("Alertas ativados", ID_ALERT_ENABLED);
+    c.check("Mostrar notificações do Windows", ID_ALERT_TOAST);
+    c.check("Tocar som", ID_ALERT_SOUND);
+    c.check("Avisar quando o limite renovar", ID_ALERT_RESET);
+    c.check("Avisar quando a tarefa terminar", ID_ALERT_DONE);
+    c.check("Avisar quando precisar de resposta", ID_ALERT_INPUT);
+    c.space(4);
+    let labels: Vec<String> = THRESHOLD_PRESETS
+        .iter()
+        .map(|p| {
+            p.iter()
+                .map(|t| format!("{t:.0}%"))
+                .collect::<Vec<_>>()
+                .join(" / ")
+        })
+        .collect();
+    c.combo(
+        "Avisar acima de",
+        ID_THRESH,
+        &labels.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.buttons(&[("Testar notificação", ID_ALERT_TEST, INNER_W)]);
+    let middle = c.end();
+
+    // Coluna 3: conta, posição e sistema.
+    let mut c = Column::new(h, 2);
+    c.begin("Conta Claude");
+    c.text("", ID_STATUS);
+    c.buttons(&[
+        ("Entrar (abre o navegador)", ID_CLAUDE_LOGIN, 164),
+        ("Colar código", ID_CLAUDE_PASTE, 100),
+    ]);
+    c.buttons(&[("Sair da conta Claude", ID_CLAUDE_LOGOUT, INNER_W)]);
+    c.end();
+
+    c.begin("Posição e visibilidade");
+    c.combo(
+        "Na barra",
+        ID_ANCHOR,
+        &[
+            "Ao lado da bandeja",
+            "Início da barra",
+            "Centro da barra",
+            "Livre (arrastar)",
+        ],
+    );
+    let screens: Vec<String> = std::iter::once("Automático".to_string())
+        .chain(monitors().iter().enumerate().map(|(i, m)| {
+            format!(
+                "Monitor {}{}",
+                i + 1,
+                if m.primary { " (principal)" } else { "" }
+            )
+        }))
+        .collect();
+    c.combo(
+        "Monitor",
+        ID_MONITOR,
+        &screens.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.space(4);
+    c.check("Travar a posição na barra", ID_LOCK);
+    c.check("Ocultar em tela cheia", ID_FULLSCREEN_HIDE);
+    c.end();
+
+    c.begin("Sistema");
+    let wl: Vec<String> = CHAT_WINDOWS
+        .iter()
+        .map(|m| crate::view::fmt_window(*m))
+        .collect();
+    c.combo(
+        "Chats recentes",
+        ID_CHATWIN,
+        &wl.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    c.check("Iniciar com o Windows", ID_AUTOSTART);
+    c.space(4);
+    c.buttons(&[("Atualizar agora", ID_REFRESH, INNER_W)]);
+    c.buttons(&[
+        ("Abrir config.toml", ID_OPEN_CONFIG, 122),
+        ("Recarregar do arquivo", ID_RELOAD, 142),
+    ]);
+    let right = c.end();
+
+    // O último cartão de cada coluna desce até a mesma linha.
+    let bottom = left.max(middle).max(right);
+    for card in CARDS.lock().unwrap().iter_mut() {
+        if [left, middle, right].contains(&(card.1 + card.3)) {
+            card.3 = bottom - card.1;
+        }
+    }
+    let width = 2 * MARGIN + 3 * COL_W + 2 * GAP;
+    push(
+        h,
+        "Fechar",
+        width - MARGIN - 104,
+        bottom + GAP,
+        104,
+        ID_CLOSE,
+    );
+    (width, bottom + GAP + 26 + GAP)
+}
+
+/// Segoe UI na altura e no peso pedidos (pixels a 96 dpi).
+unsafe fn ui_font(px: i32, weight: i32) -> isize {
+    CreateFontW(
+        -scale(px),
+        0,
+        0,
+        0,
+        weight,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET.0 as u32,
+        OUT_DEFAULT_PRECIS.0 as u32,
+        CLIP_DEFAULT_PRECIS.0 as u32,
+        CLEARTYPE_QUALITY.0 as u32,
+        0,
+        w!("Segoe UI"),
+    )
+    .0 as isize
+}
+
+pub(super) unsafe fn open() {
     let cur = SET_HWND.load(Ordering::Relaxed);
     if cur != 0 {
         let h = HWND(cur as *mut _);
@@ -102,46 +414,19 @@ pub(super) unsafe fn open(tile: HWND) {
         ..Default::default()
     };
     RegisterClassW(&wc);
-    let _ = tile;
-    // Fonte da interface (Segoe UI 9 pt).
-    let f = CreateFontW(
-        -scale(12),
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        DEFAULT_CHARSET.0 as u32,
-        OUT_DEFAULT_PRECIS.0 as u32,
-        CLIP_DEFAULT_PRECIS.0 as u32,
-        CLEARTYPE_QUALITY.0 as u32,
-        0,
-        w!("Segoe UI"),
-    );
-    SET_FONT.store(f.0 as isize, Ordering::Relaxed);
+    SET_FONT.store(ui_font(12, 400), Ordering::Relaxed);
+    SET_FONT_TITLE.store(ui_font(14, 600), Ordering::Relaxed);
 
-    let (cw, ch) = (scale(648), scale(648));
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: cw,
-        bottom: ch,
-    };
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    let _ = AdjustWindowRectEx(&mut rc, style, false, WINDOW_EX_STYLE(0));
-    let (ww, wh) = (rc.right - rc.left, rc.bottom - rc.top);
-    let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     let Ok(h) = CreateWindowExW(
         WINDOW_EX_STYLE(0),
         class,
         w!("Line Quota — Configurações"),
         style,
-        ((sw - ww) / 2).max(0),
-        ((sh - wh) / 2).max(0),
-        ww,
-        wh,
+        0,
+        0,
+        100,
+        100,
         None,
         None,
         hinst,
@@ -151,267 +436,26 @@ pub(super) unsafe fn open(tile: HWND) {
     };
     SET_HWND.store(h.0 as isize, Ordering::Relaxed);
 
-    // Coluna esquerda: aparência e alertas.
-    let (lx, lw) = (12, 300);
-    group(h, "Aparência", lx, 8, lw, 296);
-    label(h, "Exibição", lx + 12, 26, 90);
-    combo(
+    // O conteúdo define o tamanho da janela.
+    let (cw, ch) = build(h);
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: scale(cw),
+        bottom: scale(ch),
+    };
+    let _ = AdjustWindowRectEx(&mut rc, style, false, WINDOW_EX_STYLE(0));
+    let (ww, wh) = (rc.right - rc.left, rc.bottom - rc.top);
+    let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    let _ = SetWindowPos(
         h,
-        lx + 110,
-        26,
-        176,
-        ID_DISPLAY,
-        &["Número", "Gráfico", "Gráfico + número"],
+        None,
+        ((sw - ww) / 2).max(0),
+        ((sh - wh) / 2).max(0),
+        ww,
+        wh,
+        SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    label(h, "Gráfico", lx + 12, 54, 90);
-    combo(
-        h,
-        lx + 110,
-        54,
-        176,
-        ID_BARSTYLE,
-        &["Barra horizontal", "Barra vertical", "Círculo", "Blocos"],
-    );
-    label(h, "Identificação", lx + 12, 82, 90);
-    combo(
-        h,
-        lx + 110,
-        82,
-        176,
-        ID_LABELS,
-        &["Ícone", "Texto (Cl / Cx)", "Nenhuma"],
-    );
-    label(h, "Fonte", lx + 12, 110, 90);
-    let fc = combo(h, lx + 110, 110, 176, ID_FONT, &[]);
-    for (i, n) in FONTS.iter().enumerate().filter(|(_, n)| font_installed(n)) {
-        let idx = SendMessageW(
-            fc,
-            CB_ADDSTRING,
-            WPARAM(0),
-            LPARAM(wide0(n).as_ptr() as isize),
-        )
-        .0;
-        SendMessageW(fc, CB_SETITEMDATA, WPARAM(idx as usize), LPARAM(i as isize));
-    }
-    label(h, "Atividade", lx + 12, 138, 90);
-    combo(
-        h,
-        lx + 110,
-        138,
-        176,
-        ID_ACTSTYLE,
-        &["Ponto grande", "Ponto pequeno"],
-    );
-    check(h, "Fundo transparente", lx + 12, 170, 270, ID_TRANSPARENT);
-    check(
-        h,
-        "Mostrar rótulos (5h / 7d / 30d)",
-        lx + 12,
-        192,
-        270,
-        ID_TAGS,
-    );
-    check(
-        h,
-        "Mostrar o que resta (em vez do usado)",
-        lx + 12,
-        214,
-        270,
-        ID_SHOW_REMAINING,
-    );
-    check(h, "Limite de 5 horas", lx + 12, 236, 270, ID_SHOW_5H);
-    check(h, "Limite semanal", lx + 12, 258, 270, ID_SHOW_WEEK);
-    check(
-        h,
-        "Tarefa ativa / aguardando resposta",
-        lx + 12,
-        280,
-        270,
-        ID_SHOW_ACTIVITY,
-    );
-
-    group(h, "Alertas", lx, 312, lw, 240);
-    check(h, "Alertas ativados", lx + 12, 332, 270, ID_ALERT_ENABLED);
-    check(
-        h,
-        "Mostrar notificações do Windows",
-        lx + 12,
-        354,
-        270,
-        ID_ALERT_TOAST,
-    );
-    check(h, "Tocar som", lx + 12, 376, 270, ID_ALERT_SOUND);
-    check(
-        h,
-        "Avisar quando o limite renovar",
-        lx + 12,
-        398,
-        270,
-        ID_ALERT_RESET,
-    );
-    check(
-        h,
-        "Avisar quando a tarefa terminar",
-        lx + 12,
-        420,
-        270,
-        ID_ALERT_DONE,
-    );
-    check(
-        h,
-        "Avisar quando precisar de resposta",
-        lx + 12,
-        442,
-        270,
-        ID_ALERT_INPUT,
-    );
-    label(h, "Avisar acima de", lx + 12, 470, 100);
-    let labels: Vec<String> = THRESHOLD_PRESETS
-        .iter()
-        .map(|p| {
-            p.iter()
-                .map(|t| format!("{t:.0}%"))
-                .collect::<Vec<_>>()
-                .join(" / ")
-        })
-        .collect();
-    combo(
-        h,
-        lx + 110,
-        470,
-        176,
-        ID_THRESH,
-        &labels.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    push(h, "Testar notificação", lx + 12, 496, 150, ID_ALERT_TEST);
-
-    // Coluna direita: provedores, conta, posição, sistema.
-    let (rx, rw) = (324, 312);
-    // Um provedor por linha; o que é só dele (cookie do Cursor, cotas do Antigravity) fica à direita, na mesma linha.
-    group(h, "Provedores", rx, 8, rw, 198);
-    check(h, "Claude Code", rx + 12, 26, 285, ID_PROVIDER);
-    check(h, "Codex", rx + 12, 48, 285, ID_PROVIDER + 1);
-    check(h, "OpenCode", rx + 12, 70, 285, ID_PROVIDER + 2);
-    check(h, "Cursor", rx + 12, 96, 100, ID_PROVIDER + 3);
-    push(h, "Colar cookie", rx + 120, 94, 108, ID_CURSOR_PASTE);
-    push(h, "Limpar", rx + 234, 94, 66, ID_CURSOR_CLEAR);
-    check(h, "Antigravity", rx + 12, 124, 100, ID_PROVIDER + 4);
-    push(h, "Escolher cotas  ▾", rx + 120, 122, 180, ID_AG_MENU);
-    check(
-        h,
-        "Modo automático (só o que está aberto)",
-        rx + 12,
-        158,
-        285,
-        ID_AUTO,
-    );
-    check(
-        h,
-        "Ocultar o widget se nada estiver aberto",
-        rx + 28,
-        180,
-        270,
-        ID_AUTO_HIDE,
-    );
-    check(
-        h,
-        "Ocultar o widget em tela cheia",
-        rx + 28,
-        202,
-        270,
-        ID_FULLSCREEN_HIDE,
-    );
-
-    group(h, "Conta Claude", rx, 232, rw, 104);
-    mk(
-        h,
-        w!("STATIC"),
-        "",
-        0,
-        (rx + 12, 252, rw - 24, 18),
-        ID_STATUS,
-    );
-    push(
-        h,
-        "Entrar (abre o navegador)",
-        rx + 12,
-        274,
-        180,
-        ID_CLAUDE_LOGIN,
-    );
-    push(h, "Colar código", rx + 200, 274, 100, ID_CLAUDE_PASTE);
-    push(
-        h,
-        "Sair da conta Claude",
-        rx + 12,
-        304,
-        180,
-        ID_CLAUDE_LOGOUT,
-    );
-
-    group(h, "Posição", rx, 344, rw, 116);
-    label(h, "Na barra", rx + 12, 362, 90);
-    combo(
-        h,
-        rx + 110,
-        362,
-        190,
-        ID_ANCHOR,
-        &[
-            "Ao lado da bandeja",
-            "Início da barra",
-            "Centro da barra",
-            "Livre (arrastar)",
-        ],
-    );
-    label(h, "Monitor", rx + 12, 390, 90);
-    let mc = combo(h, rx + 110, 390, 190, ID_MONITOR, &["Automático"]);
-    for (i, m) in monitors().iter().enumerate() {
-        let n = format!(
-            "Monitor {}{}",
-            i + 1,
-            if m.primary { " (principal)" } else { "" }
-        );
-        SendMessageW(
-            mc,
-            CB_ADDSTRING,
-            WPARAM(0),
-            LPARAM(wide0(&n).as_ptr() as isize),
-        );
-    }
-    check(h, "Travar a posição na barra", rx + 12, 424, 285, ID_LOCK);
-
-    group(h, "Sistema", rx, 486, rw, 128);
-    check(h, "Iniciar com o Windows", rx + 12, 504, 285, ID_AUTOSTART);
-    push(h, "Atualizar agora", rx + 12, 530, 140, ID_REFRESH);
-    push(h, "Abrir config.toml", rx + 160, 530, 140, ID_OPEN_CONFIG);
-    push(h, "Recarregar do arquivo", rx + 12, 560, 140, ID_RELOAD);
-    label(h, "Chats no painel: últimos", rx + 12, 586, 150);
-    let wl: Vec<String> = CHAT_WINDOWS
-        .iter()
-        .map(|m| crate::view::fmt_window(*m))
-        .collect();
-    combo(
-        h,
-        rx + 170,
-        586,
-        120,
-        ID_CHATWIN,
-        &wl.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-
-    push(h, "Fechar", rx + rw - 100, 606, 100, ID_CLOSE);
-
-    // Ordem dos provedores na barra: os ícones, na ordem atual; é só arrastar para onde quiser.
-    group(h, "Ordem na barra (arraste os ícones)", lx, 536, lw, 100);
-    label(
-        h,
-        "Segure um ícone e solte na posição desejada.",
-        lx + 12,
-        548,
-        280,
-    );
-    super::order_strip::create(h, lx + 10, 566);
 
     apply_theme(h);
     sync(h);
@@ -582,6 +626,7 @@ unsafe fn antigravity_menu(parent: HWND, button: HWND, tile: HWND) {
     item(ID_AG_COMBINED, "Juntar num gráfico só", v.combined);
     let mut r = RECT::default();
     let _ = GetWindowRect(button, &mut r);
+    theme_menus();
     let cmd = TrackPopupMenu(
         menu,
         TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
@@ -650,22 +695,31 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             LRESULT(0)
         }
         WM_ERASEBKGND => {
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            fill(
-                HDC(wp.0 as *mut c_void),
-                &rc,
-                bg_color(DARK.load(Ordering::Relaxed)),
-            );
+            buffered(hwnd, HDC(wp.0 as *mut c_void), paint_background);
             LRESULT(1)
         }
-        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORDLG => {
-            // SAFETY: for these WM_CTLCOLOR messages, wParam is the borrowed control HDC.
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLORLISTBOX => {
+            // SAFETY: for these WM_CTLCOLOR messages, wParam is the borrowed control HDC and
+            // lParam the HWND of the control (or of the combobox list).
             let dark = DARK.load(Ordering::Relaxed);
             let hdc = HDC(wp.0 as *mut c_void);
-            SetTextColor(hdc, fg_color(dark));
-            SetBkColor(hdc, bg_color(dark));
-            LRESULT(BG_BRUSH.load(Ordering::Relaxed))
+            let id = GetDlgCtrlID(HWND(lp.0 as *mut c_void)) as usize;
+            // Só o "Fechar" fica fora dos cartões.
+            let (bg, brush) = if id == ID_CLOSE {
+                (bg_color(dark), &BG_BRUSH)
+            } else {
+                (card_color(dark), &CARD_BRUSH)
+            };
+            SetTextColor(
+                hdc,
+                if id == ID_HINT {
+                    hint_color(dark)
+                } else {
+                    fg_color(dark)
+                },
+            );
+            SetBkColor(hdc, bg);
+            LRESULT(brush.load(Ordering::Relaxed))
         }
         WM_CLOSE => {
             let _ = DestroyWindow(hwnd);
@@ -674,9 +728,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_DESTROY => {
             let _ = KillTimer(hwnd, TIMER_SYNC);
             SET_HWND.store(0, Ordering::Relaxed);
-            let f = SET_FONT.swap(0, Ordering::Relaxed);
-            if f != 0 {
-                let _ = DeleteObject(HGDIOBJ(f as *mut c_void));
+            for font in [&SET_FONT, &SET_FONT_TITLE] {
+                let f = font.swap(0, Ordering::Relaxed);
+                if f != 0 {
+                    let _ = DeleteObject(HGDIOBJ(f as *mut c_void));
+                }
             }
             LRESULT(0)
         }
@@ -688,6 +744,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
 
 pub(super) static DARK: AtomicBool = AtomicBool::new(false);
 static BG_BRUSH: AtomicIsize = AtomicIsize::new(0);
+static CARD_BRUSH: AtomicIsize = AtomicIsize::new(0);
 
 /// true se os apps do Windows usam o tema escuro.
 fn apps_dark() -> bool {
@@ -711,6 +768,16 @@ fn apps_dark() -> bool {
 pub(super) fn bg_color(dark: bool) -> COLORREF {
     COLORREF(if dark { 0x00202020 } else { 0x00F3F3F3 })
 }
+/// Fundo dos cartões, um pouco destacado do fundo da janela.
+pub(super) fn card_color(dark: bool) -> COLORREF {
+    COLORREF(if dark { 0x002B2B2B } else { 0x00FDFDFD })
+}
+fn card_border(dark: bool) -> COLORREF {
+    COLORREF(if dark { 0x003A3A3A } else { 0x00E0E0E0 })
+}
+fn hint_color(dark: bool) -> COLORREF {
+    COLORREF(if dark { 0x00A8A8A8 } else { 0x00606060 })
+}
 pub(super) fn fg_color(dark: bool) -> COLORREF {
     COLORREF(if dark { 0x00F0F0F0 } else { 0x00101010 })
 }
@@ -723,23 +790,12 @@ unsafe extern "system" fn theme_child(h: HWND, lp: LPARAM) -> BOOL {
     let n = GetClassNameW(h, &mut cls) as usize;
     let name = String::from_utf16_lossy(&cls[..n]).to_lowercase();
     let dark = lp.0 != 0;
-    // Título de grupo: com tema visual o texto ignora a cor; sem tema, respeita WM_CTLCOLORSTATIC.
-    let is_group = name == "button" && (GetWindowLongW(h, GWL_STYLE) as u32 & 0xF) == 7;
     let theme = match (dark, name.as_str()) {
-        (true, _) if is_group => w!(""),
         (true, "combobox") => w!("DarkMode_CFD"),
         (true, _) => w!("DarkMode_Explorer"),
         (false, _) => w!("Explorer"),
     };
-    let _ = SetWindowTheme(
-        h,
-        theme,
-        if is_group && dark {
-            w!("")
-        } else {
-            PCWSTR::null()
-        },
-    );
+    let _ = SetWindowTheme(h, theme, PCWSTR::null());
     TRUE
 }
 
@@ -748,8 +804,8 @@ unsafe fn apply_theme(h: HWND) {
     use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
     let dark = apps_dark();
     DARK.store(dark, Ordering::Relaxed);
-    let b = set_bg_brush(bg_color(dark));
-    let _ = b;
+    set_brush(&BG_BRUSH, bg_color(dark));
+    set_brush(&CARD_BRUSH, card_color(dark));
     let flag = BOOL::from(dark);
     // SAFETY: DwmSetWindowAttribute reads exactly the BOOL-sized value while this stack value lives.
     let _ = DwmSetWindowAttribute(
@@ -767,14 +823,59 @@ unsafe fn apply_theme(h: HWND) {
     );
 }
 
-unsafe fn set_bg_brush(c: COLORREF) -> HBRUSH {
+unsafe fn set_brush(slot: &AtomicIsize, c: COLORREF) {
     let nb = CreateSolidBrush(c);
     if nb.0.is_null() {
-        return HBRUSH(BG_BRUSH.load(Ordering::Relaxed) as *mut c_void);
+        return;
     }
-    let old = BG_BRUSH.swap(nb.0 as isize, Ordering::Relaxed);
+    let old = slot.swap(nb.0 as isize, Ordering::Relaxed);
     if old != 0 {
         let _ = DeleteObject(HGDIOBJ(old as *mut c_void));
     }
-    nb
+}
+
+/// Pinta num bitmap e copia de uma vez: o fundo nunca aparece pela metade.
+unsafe fn buffered(h: HWND, hdc: HDC, paint: unsafe fn(HWND, HDC)) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    let mem = CreateCompatibleDC(hdc);
+    let bmp = CreateCompatibleBitmap(hdc, rc.right, rc.bottom);
+    if mem.0.is_null() || bmp.0.is_null() {
+        paint(h, hdc);
+    } else {
+        let old = SelectObject(mem, bmp);
+        paint(h, mem);
+        let _ = BitBlt(hdc, 0, 0, rc.right, rc.bottom, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+    }
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mem);
+}
+
+/// Fundo da janela e os cartões das seções.
+unsafe fn paint_background(h: HWND, hdc: HDC) {
+    let dark = DARK.load(Ordering::Relaxed);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(h, &mut rc);
+    fill(hdc, &rc, bg_color(dark));
+    let (b, p) = (
+        CreateSolidBrush(card_color(dark)),
+        CreatePen(PS_SOLID, 1, card_border(dark)),
+    );
+    let (ob, op) = (SelectObject(hdc, b), SelectObject(hdc, p));
+    for (x, y, w, h) in CARDS.lock().unwrap().iter() {
+        let _ = RoundRect(
+            hdc,
+            scale(*x),
+            scale(*y),
+            scale(x + w),
+            scale(y + h),
+            scale(10),
+            scale(10),
+        );
+    }
+    SelectObject(hdc, ob);
+    SelectObject(hdc, op);
+    let _ = DeleteObject(b);
+    let _ = DeleteObject(p);
 }

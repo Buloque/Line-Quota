@@ -1,12 +1,12 @@
 //! Faixa "Ordem na barra": os ícones dos provedores, na ordem atual, que o usuário arrasta na horizontal
 //! para onde quiser. Janela própria desenhada à mão (sem flicker); ao soltar, a ordem é aplicada e salva.
-use super::settings::{bg_color, fg_color, DARK};
+use super::settings::{card_color, fg_color, DARK};
 use super::*;
 use std::sync::Mutex;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 
-const TILE_W: i32 = 56;
-const TILE_H: i32 = 68;
+const TILE_W: i32 = 54;
+pub(super) const TILE_H: i32 = 64;
 const ICON: i32 = 26;
 
 /// Arraste em andamento: (posição de origem, x do mouse dentro da faixa, deslocamento do clique dentro do ícone).
@@ -85,7 +85,7 @@ unsafe fn paint(hwnd: HWND) {
     }
     let old_bmp = SelectObject(mem, bmp);
     let dark = DARK.load(Ordering::Relaxed);
-    fill(mem, &rc, bg_color(dark));
+    fill(mem, &rc, card_color(dark));
     let font = CreateFontW(
         -scale(9),
         0,
@@ -116,7 +116,7 @@ unsafe fn paint(hwnd: HWND) {
     let hover = HOVER.load(Ordering::Relaxed);
     let cfg = CTX.get().map(|c| c.shared.config.lock().unwrap().clone());
     let card = if dark {
-        COLORREF(0x0036_3636)
+        COLORREF(0x0040_4040)
     } else {
         COLORREF(0x00E6_E6E6)
     };
@@ -161,7 +161,7 @@ unsafe fn paint(hwnd: HWND) {
                 right: x + (tw + isz) / 2 + 1,
                 bottom: scale(8) + isz + 1,
             };
-            draw_veil(mem, &veil, bg_color(dark));
+            draw_veil(mem, &veil, card_color(dark));
         }
         let name = wide(crate::view::full_name(*id));
         let mut r = RECT {

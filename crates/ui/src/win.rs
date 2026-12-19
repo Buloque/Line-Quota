@@ -1562,36 +1562,45 @@ unsafe fn add(menu: HMENU, id: usize, text: &str, checked: bool) {
     let _ = AppendMenuW(menu, flags, id, PCWSTR(wide0(text).as_ptr()));
 }
 
+/// Menus no tema do Windows (claro/escuro). Não há API pública: usa as funções do uxtheme, só por ordinal,
+/// que o Explorer usa; se faltarem (Windows antigo), o menu continua claro.
+unsafe fn theme_menus() {
+    use windows::core::PCSTR;
+    use windows::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    const SET_PREFERRED_APP_MODE: usize = 135;
+    const FLUSH_MENU_THEMES: usize = 136;
+    const ALLOW_DARK: i32 = 1; // segue o tema dos apps
+    let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else {
+        return;
+    };
+    let ordinal = |n: usize| GetProcAddress(ux, PCSTR(std::ptr::without_provenance(n)));
+    let (Some(set_mode), Some(flush)) =
+        (ordinal(SET_PREFERRED_APP_MODE), ordinal(FLUSH_MENU_THEMES))
+    else {
+        return;
+    };
+    // SAFETY: estes ordinais têm estas assinaturas desde o Windows 10 1809 (a 135 recebe BOOL na 1809 e um
+    // enum de 32 bits depois; 1 vale nas duas). uxtheme.dll fica carregada até o processo terminar.
+    let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+    let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+    set_mode(ALLOW_DARK);
+    flush();
+}
+
 /// Menu do botão direito: só o essencial. O resto fica na janela de configurações.
 unsafe fn show_menu(hwnd: HWND) {
     let Some(ctx) = CTX.get() else { return };
-    let config = ctx.shared.config.lock().unwrap();
-    let locked = config.ui.locked;
-    let fullscreen = config.ui.hide_fullscreen;
-    drop(config);
+    let locked = ctx.shared.config.lock().unwrap().ui.locked;
     let Ok(menu) = CreatePopupMenu() else { return };
-    add(
-        menu,
-        ID_LOCK,
-        if locked {
-            "Destravar barra"
-        } else {
-            "Travar barra"
-        },
-        false,
-    );
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    add(menu, ID_REFRESH, "Atualizar", false);
-    add(
-        menu,
-        ID_FULLSCREEN_HIDE,
-        "Ocultar em tela cheia",
-        fullscreen,
-    );
-    add(menu, ID_SETTINGS, "Abrir configurações", false);
+    add(menu, ID_SETTINGS, "Configurações", false);
+    add(menu, ID_REFRESH, "Atualizar agora", false);
+    add(menu, ID_LOCK, "Travar a posição na barra", locked);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     add(menu, ID_QUIT, "Sair", false);
 
+    theme_menus();
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
     let _ = SetForegroundWindow(hwnd);
@@ -1755,7 +1764,7 @@ unsafe fn apply_command(hwnd: HWND, id: usize) -> bool {
             return false;
         }
         ID_SETTINGS => {
-            settings::open(hwnd);
+            settings::open();
             return false;
         }
         ID_REFRESH => {

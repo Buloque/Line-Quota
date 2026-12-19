@@ -25,7 +25,7 @@ pub enum Seg {
     /// Gráficos do Antigravity (Gemini, Claude semanal, Claude 5 h), cada um com o seu tom de verde: juntos, lado a
     /// lado ou em anéis concêntricos; com um só item, é um gráfico comum.
     Multi(Vec<(f32, Level, Tone)>, BarStyle),
-    /// Cadeado indicando que ao menos uma cota semanal/mensal selecionada chegou a 100%.
+    /// Cadeado indicando que ao menos uma cota semanal/mensal selecionada chegou a 100% de uso (mesmo exibindo o que resta).
     Lock,
     LockSmall,
 }
@@ -165,7 +165,7 @@ pub fn segments(rows: &[ProviderRow], cfg: &Config) -> Vec<Seg> {
                         out.push(text(format!("{tag} "), Level::Dim));
                     }
                     let lvl = level(m.used_pct);
-                    let displayed_pct = v.clamp(0.0, 100.0).round();
+                    let displayed_pct = m.used_pct.clamp(0.0, 100.0).round();
                     if matches!(kind, MeterKind::Weekly | MeterKind::Monthly)
                         && displayed_pct >= 100.0
                     {
@@ -221,8 +221,8 @@ fn antigravity_segs(u: &Usage, cfg: &Config, out: &mut Vec<Seg>) {
     if shown.is_empty() {
         return;
     }
-    if shown.iter().any(|(tag, value, _, _)| {
-        matches!(*tag, "Gm" | "Cl 7d") && value.clamp(0.0, 100.0).round() >= 100.0
+    if shown.iter().any(|(tag, _, used, _)| {
+        matches!(*tag, "Gm" | "Cl 7d") && used.clamp(0.0, 100.0).round() >= 100.0
     }) {
         out.push(Seg::LockSmall);
     }
@@ -649,20 +649,52 @@ mod tests {
     }
 
     #[test]
-    fn exhausted_lock_tracks_the_displayed_selected_weekly_quota() {
-        let mut config = cfg(DisplayMode::Number, LabelStyle::Text);
-        config.ui.show_remaining = true;
-        config.codex.show_weekly = true;
-        config.codex.show_five_hour = true;
+    fn lock_means_exhausted_even_when_showing_what_remains() {
+        let mut config = cfg(DisplayMode::Both, LabelStyle::Text);
         config.codex.enabled = true;
-        let mut row = row(20.0, 0.0);
-        assert!(segments(std::slice::from_ref(&row), &config).contains(&Seg::LockSmall));
-        row.result = Ok(usage(20.0, 0.6));
-        assert!(!segments(std::slice::from_ref(&row), &config).contains(&Seg::LockSmall));
+        for (week, locked) in [(0.0, false), (0.6, false), (99.4, false), (99.6, true)] {
+            for remaining in [false, true] {
+                config.ui.show_remaining = remaining;
+                let segs = segments(&[row(20.0, week)], &config);
+                assert_eq!(
+                    segs.contains(&Seg::LockSmall),
+                    locked,
+                    "semana {week}%, o que resta: {remaining}"
+                );
+            }
+        }
+        // O gráfico e o número mostram o que resta: intacto = cheio.
+        config.ui.show_remaining = true;
+        assert!(flat(&segments(&[row(20.0, 0.0)], &config)).ends_with("[100] 100%"));
+    }
 
-        config.ui.show_remaining = false;
-        row.result = Ok(usage(20.0, 99.6));
-        assert!(segments(std::slice::from_ref(&row), &config).contains(&Seg::LockSmall));
+    #[test]
+    fn antigravity_lock_means_exhausted_even_when_showing_what_remains() {
+        let mut config = cfg(DisplayMode::Both, LabelStyle::Text);
+        config.antigravity.enabled = true;
+        config.antigravity_view.gemini = true;
+        for (used, locked) in [(0.0, false), (100.0, true)] {
+            for remaining in [false, true] {
+                config.ui.show_remaining = remaining;
+                let mut r = row(0.0, 0.0);
+                r.id = ProviderId::Antigravity;
+                r.result = Ok(Usage {
+                    provider: ProviderId::Antigravity,
+                    meters: vec![Meter {
+                        kind: MeterKind::Gemini,
+                        used_pct: used,
+                        resets_at: None,
+                        estimated: false,
+                    }],
+                });
+                let segs = segments(&[r], &config);
+                assert_eq!(
+                    segs.contains(&Seg::LockSmall),
+                    locked,
+                    "usado {used}%, o que resta: {remaining}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1152,8 +1184,8 @@ mod window_tests {
         c.ui.show_remaining = false;
         let visible = segments(std::slice::from_ref(&exhausted), &c);
         assert!(visible.contains(&Seg::LockSmall));
-        c.ui.show_remaining = true;
-        assert!(!segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockSmall));
+        c.ui.show_remaining = true; // "resta 0%" continua esgotado
+        assert!(segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockSmall));
         c.ui.show_remaining = false;
         c.antigravity_view.claude_weekly = false;
         assert!(!segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockSmall));
