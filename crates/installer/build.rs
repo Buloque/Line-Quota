@@ -32,7 +32,10 @@ fn main() {
         res.set("FileDescription", "Instalador do Line Quota");
         res.set("ProductName", "Line Quota");
         res.set("CompanyName", "Line Quota");
-        res.set("LegalCopyright", "Copyright (c) 2026 Line Quota contributors. MIT License");
+        res.set(
+            "LegalCopyright",
+            "Copyright (c) 2026 Line Quota contributors. MIT License",
+        );
         res.set(
             "Comments",
             "Instalador do Line Quota: copia o app para a pasta do usuário, sem exigir administrador. Código aberto (MIT).",
