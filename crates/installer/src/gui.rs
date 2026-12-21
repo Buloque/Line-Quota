@@ -766,7 +766,26 @@ fn install_job(hwnd: isize, autostart: bool, launch: bool) {
     }
 }
 
-/// Remoção (outra thread): roda `line-quota.exe --uninstall --quiet` da pasta instalada.
+/// Roda `<exe> --uninstall --quiet` apontando para a pasta de instalação.
+fn run_uninstall(
+    exe: &std::path::Path,
+    dir: &std::path::Path,
+    purge: bool,
+) -> std::io::Result<std::process::Output> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["--uninstall", "--quiet"])
+        .env("LINEQUOTA_INSTALL_DIR", dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null());
+    if purge {
+        cmd.arg("--purge");
+    }
+    cmd.output()
+}
+
+/// Remoção (outra thread): roda `line-quota.exe --uninstall --quiet` da pasta instalada. Se ele não puder ser
+/// executado (apagado ou bloqueado por antivírus, "Acesso negado"), roda a mesma remoção com uma cópia do app
+/// embutida neste instalador, gravada numa pasta temporária: ela limpa hooks, registro e arquivos do mesmo jeito.
 fn uninstall_job(hwnd: isize, purge: bool) {
     let post = |pct: usize, state: isize| unsafe {
         let _ = PostMessageW(
@@ -777,21 +796,36 @@ fn uninstall_job(hwnd: isize, purge: bool) {
         );
     };
     let result = (|| -> Result<(), String> {
-        let exe = install_dir().join("line-quota.exe");
-        if !exe.is_file() {
-            return Err("o programa não está mais na pasta de instalação".into());
-        }
+        let dir = install_dir();
+        let exe = dir.join("line-quota.exe");
         post(30, 0);
-        let mut cmd = std::process::Command::new(&exe);
-        cmd.args(["--uninstall", "--quiet"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdin(std::process::Stdio::null());
-        if purge {
-            cmd.arg("--purge");
-        }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("não consegui executar a remoção: {e}"))?;
+        let installed = if exe.is_file() {
+            run_uninstall(&exe, &dir, purge).ok()
+        } else {
+            None
+        };
+        let out = match installed {
+            Some(out) => out,
+            None => {
+                if PAYLOAD.is_empty() {
+                    return Err("não consegui executar a remoção: o programa instalado não abre e este instalador está sem o pacote".into());
+                }
+                let tmp =
+                    std::env::temp_dir().join(format!("LineQuotaRemove-{}", std::process::id()));
+                std::fs::create_dir_all(&tmp)
+                    .map_err(|e| format!("não consegui criar a pasta temporária: {e}"))?;
+                let tmp_exe = tmp.join("line-quota.exe");
+                post(50, 0);
+                let result = std::fs::write(&tmp_exe, PAYLOAD)
+                    .map_err(|e| format!("não consegui extrair o programa: {e}"))
+                    .and_then(|()| {
+                        run_uninstall(&tmp_exe, &dir, purge)
+                            .map_err(|e| format!("não consegui executar a remoção: {e}"))
+                    });
+                let _ = std::fs::remove_dir_all(&tmp);
+                result?
+            }
+        };
         post(90, 0);
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
