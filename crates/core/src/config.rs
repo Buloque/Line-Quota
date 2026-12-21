@@ -230,6 +230,8 @@ pub struct AntigravityView {
     pub claude_5h: bool,
     /// true: um gráfico só (anéis concêntricos, barras juntas); false: cada cota separada, como nos outros provedores.
     pub combined: bool,
+    /// Cadeado próprio do Claude/GPT semanal esgotado (separado do cadeado do Gemini).
+    pub claude_lock: bool,
 }
 
 impl Default for AntigravityView {
@@ -239,6 +241,7 @@ impl Default for AntigravityView {
             claude_weekly: true,
             claude_5h: true,
             combined: true,
+            claude_lock: true,
         }
     }
 }

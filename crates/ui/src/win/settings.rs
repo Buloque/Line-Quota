@@ -624,6 +624,11 @@ unsafe fn antigravity_menu(parent: HWND, button: HWND, tile: HWND) {
     item(ID_AG_CLAUDE_5H, "Claude e GPT (5 horas)", v.claude_5h);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     item(ID_AG_COMBINED, "Juntar num gráfico só", v.combined);
+    item(
+        ID_AG_CLAUDE_LOCK,
+        "Cadeado do Claude e GPT (semanal esgotado)",
+        v.claude_lock,
+    );
     let mut r = RECT::default();
     let _ = GetWindowRect(button, &mut r);
     theme_menus();

@@ -85,6 +85,7 @@ const ID_AG_GEMINI: usize = 76;
 const ID_AG_CLAUDE_WEEKLY: usize = 77;
 const ID_AG_CLAUDE_5H: usize = 78;
 const ID_AG_COMBINED: usize = 79;
+const ID_AG_CLAUDE_LOCK: usize = 98;
 const ID_ORDER_STRIP: usize = 80; // faixa de ícones arrastáveis (ordem na barra)
 const ID_ORDER_MOVE: usize = 81; // pedido ao widget: mover o provedor ORDER_FROM para ORDER_TO
 static ORDER_FROM: AtomicIsize = AtomicIsize::new(-1);
@@ -962,16 +963,15 @@ unsafe fn run_items(
                 }
                 x += pw;
             }
-            Seg::Lock | Seg::LockSmall => {
+            Seg::Lock | Seg::LockSmall | Seg::LockClaude => {
                 let size = scale(8).max(7);
                 if draw {
-                    draw_lock(
-                        hdc,
-                        x,
-                        (height - size).max(0) / 2,
-                        size,
-                        color(Level::Crit, light),
-                    );
+                    let tint = if matches!(s, Seg::LockClaude) {
+                        COLORREF(0x0057_77D9) // laranja do Claude (BGR de #D97757)
+                    } else {
+                        color(Level::Crit, light)
+                    };
+                    draw_lock(hdc, x, (height - size).max(0) / 2, size, tint);
                 }
                 x += size + scale(2);
             }
@@ -1232,7 +1232,7 @@ unsafe fn relayout(hwnd: HWND) {
     let icon_h = segs
         .iter()
         .map(|s| match s {
-            Seg::Lock | Seg::LockSmall => scale(8).max(7),
+            Seg::Lock | Seg::LockSmall | Seg::LockClaude => scale(8).max(7),
             Seg::Multi(p, st) => multi_size(*st, p.len()).1,
             _ => 0,
         })
@@ -1910,6 +1910,7 @@ unsafe fn apply_command(hwnd: HWND, id: usize) -> bool {
             }
             ID_AG_CLAUDE_5H => c.antigravity_view.claude_5h = !c.antigravity_view.claude_5h,
             ID_AG_COMBINED => c.antigravity_view.combined = !c.antigravity_view.combined,
+            ID_AG_CLAUDE_LOCK => c.antigravity_view.claude_lock = !c.antigravity_view.claude_lock,
             ID_ALERT_ENABLED => c.alerts.enabled = !c.alerts.enabled,
             ID_ALERT_TOAST => c.alerts.toast = !c.alerts.toast,
             ID_ALERT_SOUND => c.alerts.sound = !c.alerts.sound,

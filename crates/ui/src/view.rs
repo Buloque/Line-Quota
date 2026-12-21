@@ -28,6 +28,8 @@ pub enum Seg {
     /// Cadeado indicando que ao menos uma cota semanal/mensal selecionada chegou a 100% de uso (mesmo exibindo o que resta).
     Lock,
     LockSmall,
+    /// Cadeado do Claude/GPT do Antigravity (cor própria, separado do cadeado do Gemini).
+    LockClaude,
 }
 
 /// Tom do gráfico: o de cima/maior mais escuro, o do meio normal e o de baixo/menor mais claro.
@@ -236,10 +238,11 @@ fn antigravity_segs(u: &Usage, cfg: &Config, out: &mut Vec<Seg>) {
         u.meter(k)
             .is_some_and(|m| m.used_pct.clamp(0.0, 100.0).round() >= 100.0)
     };
-    if (av.gemini && exhausted(MeterKind::Gemini))
-        || (av.claude_weekly && exhausted(MeterKind::Claude))
-    {
+    if av.gemini && exhausted(MeterKind::Gemini) {
         out.push(Seg::LockSmall);
+    }
+    if av.claude_lock && exhausted(MeterKind::Claude) {
+        out.push(Seg::LockClaude);
     }
     let (bars, nums) = (
         matches!(cfg.ui.display, DisplayMode::Bar | DisplayMode::Both),
@@ -661,7 +664,7 @@ mod tests {
                         .join("|")
                 ),
                 Seg::Dot(..) => "● ".to_string(),
-                Seg::Lock | Seg::LockSmall => "🔒".to_string(),
+                Seg::Lock | Seg::LockSmall | Seg::LockClaude => "🔒".to_string(),
                 Seg::Bar(f, _, _) => format!("[{:.0}]", f * 100.0),
             })
             .collect()
@@ -1268,12 +1271,13 @@ mod window_tests {
         c.antigravity_view.claude_weekly = true;
         c.ui.show_remaining = false;
         let visible = segments(std::slice::from_ref(&exhausted), &c);
-        assert!(visible.contains(&Seg::LockSmall));
+        assert!(visible.contains(&Seg::LockClaude));
+        assert!(!visible.contains(&Seg::LockSmall)); // o do Gemini é outro
         c.ui.show_remaining = true; // "resta 0%" continua esgotado
-        assert!(segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockSmall));
+        assert!(segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockClaude));
         c.ui.show_remaining = false;
-        c.antigravity_view.claude_weekly = false;
-        assert!(!segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockSmall));
+        c.antigravity_view.claude_lock = false;
+        assert!(!segments(std::slice::from_ref(&exhausted), &c).contains(&Seg::LockClaude));
     }
 
     #[test]
