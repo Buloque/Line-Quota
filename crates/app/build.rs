@@ -8,7 +8,13 @@ fn main() {
         res.set("FileDescription", "Line Quota");
         res.set("ProductName", "Line Quota");
         res.set("CompanyName", "Line Quota");
-        res.set("LegalCopyright", "MIT License");
+        res.set("LegalCopyright", "Copyright (c) 2026 Line Quota contributors. MIT License");
+        res.set(
+            "Comments",
+            "Monitor de cotas de uso de Claude, Codex, Cursor, OpenCode e Antigravity na barra de tarefas. Código aberto (MIT).",
+        );
+        res.set("FileVersion", env!("CARGO_PKG_VERSION"));
+        res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
         res.set("InternalName", "line-quota");
         res.set("OriginalFilename", "line-quota.exe");
         res.compile()

@@ -139,6 +139,11 @@ cargo test --workspace                                   # testes
 cargo run -p line-quota                                  # widget
 cargo run -p line-quota -- --demo                        # widget com dados fictícios (config temporária)
 powershell -ExecutionPolicy Bypass -File scripts\package.ps1   # gera dist\LineQuota-Setup-<versão>.exe
+
+# Assinatura (opcional; reduz alertas de antivírus em executáveis novos). Defina antes de rodar:
+#   $env:LQ_SIGN_THUMBPRINT = "<impressão digital do certificado de code signing>"
+#   ou $env:LQ_SIGN_PFX = "C:\caminho\cert.pfx"; $env:LQ_SIGN_PFX_PASSWORD = "<senha>"
+# Precisa do signtool.exe (Windows SDK). Assina o app e o instalador, com carimbo de hora.
 ```
 
 O `package.ps1` compila o app, compila o instalador embutindo o app e grava o SHA-256 do resultado.
