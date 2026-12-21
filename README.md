@@ -68,6 +68,9 @@ abrir, sem Electron: é um executável nativo de **3 MB**.
 
 > **Aviso do SmartScreen:** o executável ainda não é assinado digitalmente, então o Windows pode mostrar "O Windows protegeu seu PC".
 > Clique em *Mais informações → Executar assim mesmo*. O código é aberto e o `scripts\package.ps1` imprime o SHA-256 do instalador para você conferir (`Get-FileHash`).
+> **Aviso conhecido (em investigação):** o ponto de "trabalhando" ao lado do Claude e do Antigravity pode não aparecer enquanto um chat está ativo.
+> Em alguns computadores o antivírus (visto com o Bitdefender, detecção `Gen:Illusion.Mustang`) bloqueia o `line-quota.exe` instalado, e o hook que avisa o widget falha com *Permission denied*.
+> Se acontecer, restaure o arquivo da quarentena, adicione `%LOCALAPPDATA%\Programs\LineQuota` às exclusões do antivírus e reinstale. Ainda estamos investigando se há outra causa.
 
 Para scripts: `LineQuota-Setup.exe` abre a janela; o programa instalado aceita
 `line-quota.exe --install --quiet [--no-autostart] [--no-launch]` e `--uninstall [--quiet] [--purge]`.
